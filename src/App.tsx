@@ -3,6 +3,7 @@ import {
   ArrowLeftRight,
   BarChart3,
   Bell,
+  BookOpen,
   Bot,
   CalendarCheck2,
   CheckCircle2,
@@ -14,11 +15,14 @@ import {
   Info,
   LogOut,
   Menu,
+  Package,
   Plus,
   RefreshCw,
   Search,
   Settings,
   Share2,
+  ShoppingCart,
+  Truck,
   Users,
   Wallet,
   X,
@@ -47,6 +51,10 @@ import { TransactionsScreen } from './feature/transactions/TransactionsScreen';
 import { TransactionFormModal } from './feature/transactions/TransactionFormModal';
 import { CollectionsScreen } from './feature/collections/CollectionsScreen';
 import { FinanceScreen } from './feature/finance/FinanceScreen';
+import { InventoryScreen } from './feature/inventory/InventoryScreen';
+import { SalesScreen } from './feature/sales/SalesScreen';
+import { PurchasesScreen } from './feature/purchases/PurchasesScreen';
+import { AccountingScreen } from './feature/accounting/AccountingScreen';
 import { ReportsLibraryScreen } from './feature/reports/ReportsLibraryScreen';
 import { AccountStatementScreen } from './feature/statement/AccountStatementScreen';
 import { SettingsModal } from './feature/settings/SettingsModal';
@@ -261,6 +269,34 @@ const WaffiShell: React.FC = () => {
     { id: 'finance', label: s.nav.finance, icon: <Wallet className="w-4 h-4" /> },
   ];
 
+  // Store & Accounting Modules (المخزون، المبيعات، المشتريات، المحاسبة)
+  const storeNavItems: Array<{
+    id: AppDestination;
+    label: string;
+    icon: React.ReactNode;
+  }> = [
+    {
+      id: 'inventory',
+      label: s.nav.inventory,
+      icon: <Package className="w-4 h-4" />,
+    },
+    {
+      id: 'sales',
+      label: s.nav.sales,
+      icon: <ShoppingCart className="w-4 h-4" />,
+    },
+    {
+      id: 'purchases',
+      label: s.nav.purchases,
+      icon: <Truck className="w-4 h-4" />,
+    },
+    {
+      id: 'accounting',
+      label: s.nav.accounting,
+      icon: <BookOpen className="w-4 h-4" />,
+    },
+  ];
+
   // Secondary Modules: Account Types, Reports Library, Official Account Statement, and Cloud Backup
   const secondaryNavItems: Array<{
     id: AppDestination;
@@ -301,6 +337,14 @@ const WaffiShell: React.FC = () => {
         return <CollectionsScreen />;
       case 'finance':
         return <FinanceScreen />;
+      case 'inventory':
+        return <InventoryScreen />;
+      case 'sales':
+        return <SalesScreen />;
+      case 'purchases':
+        return <PurchasesScreen />;
+      case 'accounting':
+        return <AccountingScreen />;
       case 'reports':
         return <ReportsLibraryScreen />;
       case 'backup':
@@ -354,6 +398,35 @@ const WaffiShell: React.FC = () => {
               {/* Drawer Links */}
               <div className="p-3 space-y-4">
                 <div className="space-y-1.5">
+                  <div className="px-2 py-1 text-[11px] font-bold text-slate-400">
+                    {isAr ? 'إدارة المتجر والمحاسبة' : 'Store & Accounting'}
+                  </div>
+                  {storeNavItems.map((item) => {
+                    const active = activeTab === item.id;
+                    return (
+                      <button
+                        key={item.id}
+                        type="button"
+                        onClick={() => {
+                          setActiveTab(item.id);
+                          setSideMenuOpen(false);
+                        }}
+                        className={`w-full px-3.5 py-2.5 rounded-xl flex items-center gap-3 text-xs font-bold transition-colors cursor-pointer ${
+                          active
+                            ? 'bg-[#0B3D2E] text-white'
+                            : 'text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
+                        }`}
+                      >
+                        <span className={active ? 'text-[#C9A227]' : 'text-[#0B3D2E] dark:text-[#C9A227]'}>
+                          {item.icon}
+                        </span>
+                        <span>{item.label}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <div className="pt-2 border-t border-slate-100 dark:border-slate-800 space-y-1.5">
                   <div className="px-2 py-1 text-[11px] font-bold text-slate-400">
                     {isAr ? 'التقارير والتصنيفات' : 'Reports & Categories'}
                   </div>
@@ -585,6 +658,28 @@ const WaffiShell: React.FC = () => {
                       ★
                     </span>
                   )}
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="pt-2 border-t border-slate-100 dark:border-slate-800 space-y-2">
+            <div className="px-2 py-0.5 text-[11px] font-bold text-slate-400 dark:text-slate-500">
+              {isAr ? 'إدارة المتجر والمحاسبة' : 'Store & Accounting'}
+            </div>
+            {storeNavItems.map((item) => {
+              const active = activeTab === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => setActiveTab(item.id)}
+                  className={`w-full min-h-[40px] px-3.5 py-2 rounded-xl flex items-center gap-3 text-xs font-bold cursor-pointer glass-6d-base ${
+                    active ? 'glass-6d-primary' : 'glass-6d-surface'
+                  }`}
+                >
+                  {item.icon}
+                  <span className="truncate">{item.label}</span>
                 </button>
               );
             })}

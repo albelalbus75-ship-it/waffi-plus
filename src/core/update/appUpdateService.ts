@@ -4,10 +4,10 @@ import { FileOpener } from '@capacitor-community/file-opener';
 import { APP_VERSION } from '../../version';
 
 export const GITHUB_LATEST_RELEASE_API =
-  'https://api.github.com/repos/albelalbus75-ship-it/waffi-app/releases/latest';
+  'https://api.github.com/repos/albelalbus75-ship-it/waffi-plus/releases/latest';
 
 export const WAFFI_LATEST_APK_URL =
-  'https://github.com/albelalbus75-ship-it/waffi-app/releases/latest/download/waffi-release.apk';
+  'https://github.com/albelalbus75-ship-it/waffi-plus/releases/latest/download/waffi-plus.apk';
 
 const AUTO_UPDATE_ENABLED_KEY = 'waffi_auto_update_check_enabled';
 const LAST_AUTO_CHECK_DATE_KEY = 'waffi_last_auto_update_check_ymd';

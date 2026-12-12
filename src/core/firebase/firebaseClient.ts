@@ -94,7 +94,14 @@ export async function testConnection(): Promise<boolean> {
   }
 }
 
-void testConnection();
+if (
+  typeof navigator !== 'undefined' &&
+  navigator.onLine &&
+  typeof window !== 'undefined' &&
+  window.location.protocol !== 'file:'
+) {
+  void testConnection();
+}
 
 const googleLoginProvider = new GoogleAuthProvider();
 googleLoginProvider.setCustomParameters({ prompt: 'select_account' });

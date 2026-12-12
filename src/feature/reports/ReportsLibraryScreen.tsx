@@ -37,19 +37,24 @@ import {
   AlertTriangle,
   BookOpen,
   Calendar,
+  Package,
   Share2,
   RotateCcw,
 } from 'lucide-react';
+import { useErpData } from '../../data/local/erpStore';
+import { convertMinorBySettings } from '../../core/erp/currencyUtils';
 
 type ReportTabId =
   | 'CATEGORY_BALANCES'
   | 'DEBT_COLLECTION_MOVEMENT'
   | 'INCOME_EXPENSE_SUMMARY'
   | 'OVERDUE_DEBTS'
-  | 'VOUCHERS_JOURNAL';
+  | 'VOUCHERS_JOURNAL'
+  | 'INVENTORY_ACCOUNTING';
 
 export const ReportsLibraryScreen: React.FC = () => {
   const { snapshot, openAccountDetails, showToast } = useLedger();
+  const { items: erpItems, openingBalances, journalEntries, currencySettings } = useErpData();
   const lang = snapshot.app_settings.language;
   const isAr = lang === Language.AR;
   const s = getStrings(lang);
@@ -114,6 +119,12 @@ export const ReportsLibraryScreen: React.FC = () => {
       titleAr: 'دفتر السندات اليومي',
       titleEn: 'Vouchers Journal',
       Icon: BookOpen,
+    },
+    {
+      id: 'INVENTORY_ACCOUNTING',
+      titleAr: 'المخزون والأرصدة الافتتاحية',
+      titleEn: 'Inventory & Opening Balance',
+      Icon: Package,
     },
   ];
 
@@ -307,7 +318,7 @@ export const ReportsLibraryScreen: React.FC = () => {
             Number((Math.abs(item.balanceMinor) / divisor).toFixed(cfg.decimals)),
           ]);
         }
-      } else {
+      } else if (activeReport === 'VOUCHERS_JOURNAL') {
         headers = [
           isAr ? 'رقم السند' : 'Voucher #',
           isAr ? 'التاريخ والوقت' : 'Date & Time',
@@ -329,6 +340,50 @@ export const ReportsLibraryScreen: React.FC = () => {
             tx.currency,
             Number((tx.amountMinor / divisor).toFixed(cfg.decimals)),
             tx.note || '—',
+          ]);
+        }
+      } else if (activeReport === 'INVENTORY_ACCOUNTING') {
+        headers = [
+          isAr ? 'رقم القيد / البند' : 'Entry / Item',
+          isAr ? 'التاريخ' : 'Date',
+          isAr ? 'البيان' : 'Description',
+          isAr ? 'المدين' : 'Debit',
+          isAr ? 'الدائن' : 'Credit',
+          isAr ? 'المبلغ' : 'Amount',
+        ];
+        const primary = currencySettings.primaryCurrency;
+        const openTotal = openingBalances.entries.reduce(
+          (sum, e) =>
+            sum +
+            convertMinorBySettings(e.totalValueMinor, e.currency, primary, currencySettings),
+          0
+        );
+        rows.push([
+          isAr ? 'رصيد بداية المخزون' : 'Opening Inventory',
+          openingBalances.openingDate,
+          openingBalances.locked
+            ? isAr
+              ? `مثبت (${openingBalances.entries.length} صنف)`
+              : 'Locked'
+            : isAr
+            ? 'مسودة غير مثبتة'
+            : 'Draft',
+          'حـ/ المخزون (بضاعة أول المدة)',
+          'حـ/ رأس المال / الأرصدة الافتتاحية',
+          formatMinorAmount(openTotal, primary, lang),
+        ]);
+        for (const je of journalEntries) {
+          rows.push([
+            je.entryNumber,
+            je.date,
+            je.description,
+            je.debitAccount,
+            je.creditAccount,
+            formatMinorAmount(
+              convertMinorBySettings(je.amountMinor, je.currency, primary, currencySettings),
+              primary,
+              lang
+            ),
           ]);
         }
       }
@@ -784,6 +839,130 @@ export const ReportsLibraryScreen: React.FC = () => {
               );
             })
           )}
+        </div>
+      )}
+
+      {/* Report 6: Inventory Opening Balance & Automatic Journal Entries */}
+      {activeReport === 'INVENTORY_ACCOUNTING' && (
+        <div className="space-y-4">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div className="p-4 rounded-2xl bg-[#0B3D2E] text-white border border-[#C9A227]/60">
+              <div className="text-xs text-[#E2C15A] font-semibold">
+                {isAr ? 'رصيد بداية المخزون (أول المدة)' : 'Opening Stock Balance'}
+              </div>
+              <div dir="ltr" className="text-xl font-extrabold font-num mt-1 w-fit">
+                {formatMinorAmount(
+                  openingBalances.entries.reduce(
+                    (sum, e) =>
+                      sum +
+                      convertMinorBySettings(
+                        e.totalValueMinor,
+                        e.currency,
+                        currencySettings.primaryCurrency,
+                        currencySettings
+                      ),
+                    0
+                  ),
+                  currencySettings.primaryCurrency,
+                  lang
+                )}
+              </div>
+              <div className="text-[11px] text-emerald-100/80 mt-1">
+                {openingBalances.locked
+                  ? isAr
+                    ? `مثبت بتاريخ ${openingBalances.openingDate} (لا يُحسب كمشتريات)`
+                    : `Locked ${openingBalances.openingDate}`
+                  : isAr
+                  ? 'غير مثبت بعد — ثبّته من تبويب الأرصدة الافتتاحية'
+                  : 'Not locked yet'}
+              </div>
+            </div>
+
+            <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800">
+              <div className="text-xs text-slate-500 dark:text-slate-400 font-semibold">
+                {isAr ? 'قيمة المخزون الحالية' : 'Current Inventory Value'}
+              </div>
+              <div dir="ltr" className="text-xl font-extrabold font-num mt-1 w-fit text-slate-900 dark:text-white">
+                {formatMinorAmount(
+                  erpItems.reduce(
+                    (sum, it) =>
+                      sum +
+                      convertMinorBySettings(
+                        Math.round(it.purchasePriceMinor * it.quantity),
+                        it.currency,
+                        currencySettings.primaryCurrency,
+                        currencySettings
+                      ),
+                    0
+                  ),
+                  currencySettings.primaryCurrency,
+                  lang
+                )}
+              </div>
+              <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-1 font-num">
+                {isAr ? `عدد الأصناف: ${erpItems.length}` : `Items: ${erpItems.length}`}
+              </div>
+            </div>
+
+            <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800">
+              <div className="text-xs text-slate-500 dark:text-slate-400 font-semibold">
+                {isAr ? 'القيود المحاسبية المسجلة' : 'Journal Entries'}
+              </div>
+              <div className="text-xl font-extrabold font-num mt-1 text-[#0B3D2E] dark:text-[#C9A227]">
+                {journalEntries.length}
+              </div>
+              <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">
+                {isAr ? 'أرصدة بداية + تسويات + جرد' : 'Opening + Adjustments + Stocktakes'}
+              </div>
+            </div>
+          </div>
+
+          <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-xs divide-y divide-slate-100 dark:divide-slate-800">
+            <div className="px-4 py-3 font-bold text-sm text-slate-900 dark:text-white">
+              {isAr ? 'سجل القيود المحاسبية للمخزون' : 'Inventory Accounting Entries'}
+            </div>
+            {journalEntries.length === 0 ? (
+              <div className="p-6 text-center text-xs text-slate-500">
+                {isAr
+                  ? 'لا توجد قيود محاسبية للمخزون بعد.'
+                  : 'No inventory journal entries yet.'}
+              </div>
+            ) : (
+              journalEntries.map((je) => (
+                <div
+                  key={je.id}
+                  className="p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs"
+                >
+                  <div>
+                    <div className="font-bold text-slate-900 dark:text-white">
+                      <span className="font-num text-[#0B3D2E] dark:text-[#C9A227]">
+                        {je.entryNumber}
+                      </span>{' '}
+                      · <span className="font-num">{je.date}</span> · {je.description}
+                    </div>
+                    <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                      {je.debitAccount} ← {je.creditAccount} ({je.userName})
+                    </div>
+                  </div>
+                  <span
+                    dir="ltr"
+                    className="font-extrabold font-num text-sm text-[#0B3D2E] dark:text-[#E2C15A] shrink-0"
+                  >
+                    {formatMinorAmount(
+                      convertMinorBySettings(
+                        je.amountMinor,
+                        je.currency,
+                        currencySettings.primaryCurrency,
+                        currencySettings
+                      ),
+                      currencySettings.primaryCurrency,
+                      lang
+                    )}
+                  </span>
+                </div>
+              ))
+            )}
+          </div>
         </div>
       )}
 

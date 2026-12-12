@@ -33,6 +33,7 @@ import {
   setAutoUpdateCheckEnabled,
 } from '../../core/update/appUpdateService';
 import { AppUpdateModal } from '../update/AppUpdateModal';
+import { LocalTransferBackupCard } from '../backup/LocalTransferBackupCard';
 
 export const SettingsModal: React.FC<{ open: boolean; onClose: () => void }> = ({
   open,
@@ -598,17 +599,19 @@ export const SettingsModal: React.FC<{ open: boolean; onClose: () => void }> = (
         </div>
 
         {/* Backup & Clear */}
-        <div className="pt-2 border-t border-slate-100 dark:border-slate-800 space-y-2.5">
+        <div className="pt-2 border-t border-slate-100 dark:border-slate-800 space-y-3">
+          <LocalTransferBackupCard />
+
           <AppButton
             fullWidth
-            variant="primary"
+            variant="outline"
             icon={<Database className="w-4 h-4" />}
             onClick={() => {
               onClose();
               setActiveTab('backup');
             }}
           >
-            {isAr ? 'فتح شاشة النسخ الاحتياطي' : 'Open Cloud Backup'}
+            {isAr ? 'فتح شاشة النسخ الاحتياطي الكاملة' : 'Open Full Backup Screen'}
           </AppButton>
 
           {!confirmReset ? (

@@ -1,15 +1,48 @@
 {
-  "name": "com.waffi.app",
+  "name": "waffi-plus",
   "private": true,
   "version": "1.0.0",
+  "description": "Waffi Plus - Offline POS, Inventory, Purchases & Accounting",
+  "author": "Waffi",
+  "main": "electron/main.cjs",
   "type": "module",
   "scripts": {
     "dev": "tsx server.ts",
     "build": "vite build",
     "start": "node server.ts",
     "preview": "vite preview",
-    "clean": "rm -rf dist server.js",
-    "lint": "tsc --noEmit"
+    "clean": "rm -rf dist server.js release",
+    "lint": "tsc --noEmit",
+    "electron:dev": "electron .",
+    "electron:build": "vite build && electron-builder --win --x64 --ia32",
+    "electron:build:64": "vite build && electron-builder --win --x64",
+    "electron:build:32": "vite build && electron-builder --win --ia32"
+  },
+  "build": {
+    "appId": "com.waffi.plus",
+    "productName": "Waffi Plus",
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "dist/**/*",
+      "electron/**/*",
+      "public/pwa-512x512.png",
+      "!node_modules/**/*"
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "portable",
+          "arch": [
+            "x64",
+            "ia32"
+          ]
+        }
+      ],
+      "icon": "public/pwa-512x512.png",
+      "artifactName": "waffi-plus-${arch}.${ext}"
+    }
   },
   "dependencies": {
     "@capacitor-community/file-opener": "^8.0.1",
@@ -26,6 +59,7 @@
     "express": "^4.21.2",
     "firebase": "^13.5.0",
     "html2canvas-pro": "^2.6.6",
+    "html5-qrcode": "^2.3.9",
     "jspdf": "^4.2.1",
     "lucide-react": "^0.546.0",
     "motion": "^12.23.24",
@@ -43,6 +77,8 @@
     "@types/react": "^19.3.0",
     "@types/react-dom": "^19.3.0",
     "autoprefixer": "^10.4.21",
+    "electron": "^35.7.5",
+    "electron-builder": "^26.18.0",
     "esbuild": "^0.25.0",
     "eslint": "^10.16.0",
     "tailwindcss": "^4.3.3",

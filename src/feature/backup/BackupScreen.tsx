@@ -41,6 +41,7 @@ import {
   unlinkGoogleAccount,
   uploadEncryptedBackupToDrive,
 } from '../../core/backup/googleDriveBackupService';
+import { LocalTransferBackupCard } from './LocalTransferBackupCard';
 
 export const BackupScreen: React.FC = () => {
   const { snapshot, useCases, showToast, setActiveTab } = useLedger();
@@ -383,6 +384,8 @@ export const BackupScreen: React.FC = () => {
   return (
     <div className="max-w-3xl mx-auto space-y-5">
       {/* HERO CLOUD HEADER — Waffi Identity (#0B3D2E + #C9A227) */}
+      <LocalTransferBackupCard />
+
       <div className="rounded-3xl bg-[#0B3D2E] text-white p-6 border-b-4 border-[#C9A227] shadow-lg relative overflow-hidden">
         <div className="flex flex-col items-center text-center space-y-3">
           {/* Large Cloud Icon */}

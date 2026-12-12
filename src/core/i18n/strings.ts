@@ -21,6 +21,10 @@ export interface AppStrings {
     transactions: string;
     collections: string;
     finance: string;
+    inventory: string;
+    sales: string;
+    purchases: string;
+    accounting: string;
     reports: string;
     debtReceipt: string;
     accountStatement: string;
@@ -85,6 +89,10 @@ export const STRINGS: Record<Language, AppStrings> = {
       transactions: 'العمليات',
       collections: 'التحصيل',
       finance: 'المالية',
+      inventory: 'المخزون',
+      sales: 'المبيعات',
+      purchases: 'المشتريات',
+      accounting: 'المحاسبة',
       reports: 'مكتبة التقارير',
       debtReceipt: 'سند دين / استلام دين',
       accountStatement: 'كشف الحساب',
@@ -180,6 +188,10 @@ export const STRINGS: Record<Language, AppStrings> = {
       transactions: 'Operations',
       collections: 'Collections',
       finance: 'Finance',
+      inventory: 'Inventory',
+      sales: 'Sales (POS)',
+      purchases: 'Purchases',
+      accounting: 'Accounting',
       reports: 'Reports Library',
       debtReceipt: 'Debt Receipt',
       accountStatement: 'Account Statement',
