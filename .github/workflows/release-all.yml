@@ -46,7 +46,7 @@ jobs:
       - name: Setup Node
         uses: actions/setup-node@v4
         with:
-          node-version: '22'
+          node-version: '24'
 
       - name: Cache Node Modules
         uses: actions/cache@v4
@@ -93,7 +93,7 @@ jobs:
           npx cap sync android
           cd android
           chmod +x gradlew
-          ./gradlew assembleDebug --max-workers=2 || (echo "Retry Gradle..." && sleep 45 && ./gradlew assembleDebug --max-workers=2)
+          ./gradlew assembleDebug --stacktrace --max-workers=2 || (echo "Retry Gradle..." && sleep 45 && ./gradlew assembleDebug --stacktrace --max-workers=2)
 
       - name: Prepare waffi-plus.apk
         run: |
