@@ -1,5 +1,9 @@
 const { app, BrowserWindow, Menu, session, shell } = require('electron');
+const fs = require('fs');
 const path = require('path');
+
+// Disable hardware acceleration immediately before app becomes ready to prevent instant crashes on older GPUs
+app.disableHardwareAcceleration();
 
 app.setName('Waffi Plus');
 
@@ -7,16 +11,44 @@ app.setName('Waffi Plus');
 const persistentUserData = path.join(app.getPath('appData'), 'waffi-plus');
 app.setPath('userData', persistentUserData);
 
-function createMainWindow() {
-  const iconPath = path.join(__dirname, '..', 'public', 'pwa-512x512.png');
+let mainWindow = null;
+let userRequestedClose = false;
 
-  const win = new BrowserWindow({
-    width: 1280,
-    height: 820,
+process.on('uncaughtException', (error) => {
+  console.log('[Waffi Plus] Uncaught Exception:', error);
+});
+
+process.on('unhandledRejection', (reason) => {
+  console.log('[Waffi Plus] Unhandled Rejection:', reason);
+});
+
+function resolveAppAsset(relativeFromRoot) {
+  const candidates = [
+    path.join(process.resourcesPath || '', relativeFromRoot),
+    path.join(__dirname, '..', relativeFromRoot),
+    path.join(app.getAppPath(), relativeFromRoot),
+    path.join(__dirname, relativeFromRoot),
+  ];
+
+  for (const candidate of candidates) {
+    if (candidate && fs.existsSync(candidate)) {
+      return candidate;
+    }
+  }
+  return path.join(__dirname, '..', relativeFromRoot);
+}
+
+function createMainWindow() {
+  const iconPath = resolveAppAsset(path.join('public', 'pwa-512x512.png'));
+
+  mainWindow = new BrowserWindow({
+    width: 1200,
+    height: 800,
     minWidth: 880,
     minHeight: 600,
+    show: true,
     title: 'وَفّي بلس - Waffi Plus',
-    icon: iconPath,
+    icon: fs.existsSync(iconPath) ? iconPath : resolveAppAsset('pwa-512x512.png'),
     backgroundColor: '#0B3D2E',
     autoHideMenuBar: true,
     webPreferences: {
@@ -27,8 +59,33 @@ function createMainWindow() {
     },
   });
 
+  mainWindow.show();
+  mainWindow.focus();
+
+  mainWindow.on('close', () => {
+    userRequestedClose = true;
+  });
+
+  mainWindow.on('closed', () => {
+    mainWindow = null;
+  });
+
+  mainWindow.webContents.on('did-fail-load', (_event, errorCode, errorDescription, validatedURL) => {
+    console.log('[Waffi Plus] did-fail-load:', { errorCode, errorDescription, validatedURL });
+  });
+
+  mainWindow.webContents.on('render-process-gone', (_event, details) => {
+    console.log('[Waffi Plus] render-process-gone:', details);
+  });
+
+  mainWindow.webContents.on('console-message', (_event, level, message, line, sourceId) => {
+    if (level >= 2) {
+      console.log(`[Waffi Plus Renderer Error] (${sourceId}:${line}): ${message}`);
+    }
+  });
+
   // Allow child print windows (about:blank) while opening external links (e.g. WhatsApp) in system browser
-  win.webContents.setWindowOpenHandler(({ url }) => {
+  mainWindow.webContents.setWindowOpenHandler(({ url }) => {
     if (!url || url === 'about:blank' || url.startsWith('blob:')) {
       return {
         action: 'allow',
@@ -49,12 +106,34 @@ function createMainWindow() {
   });
 
   const devUrl = process.env.ELECTRON_START_URL;
+  const isDev = !app.isPackaged || Boolean(devUrl);
+
+  if (isDev) {
+    mainWindow.webContents.openDevTools({ mode: 'detach' });
+  }
+
   if (devUrl) {
-    void win.loadURL(devUrl);
+    console.log('[Waffi Plus] Loading dev URL:', devUrl);
+    mainWindow.loadURL(devUrl).catch((err) => {
+      console.log('[Waffi Plus] Failed to load dev URL:', err);
+    });
   } else {
-    void win.loadFile(path.join(__dirname, '..', 'dist', 'index.html'));
+    const indexPath = resolveAppAsset(path.join('dist', 'index.html'));
+    console.log('[Waffi Plus] Loading index.html from:', indexPath, 'exists:', fs.existsSync(indexPath));
+    if (fs.existsSync(indexPath)) {
+      mainWindow.loadFile(indexPath).catch((err) => {
+        console.log('[Waffi Plus] Failed to load index.html:', err);
+      });
+    } else {
+      const missingHtml = `<!doctype html><html dir="rtl" lang="ar"><body style="font-family:sans-serif;padding:24px;background:#0B3D2E;color:#fff;"><h2>تعذر العثور على ملفات الواجهة</h2><p>المسار المفحوص: ${indexPath}</p></body></html>`;
+      void mainWindow.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(missingHtml)}`);
+    }
   }
 }
+
+app.on('before-quit', () => {
+  userRequestedClose = true;
+});
 
 app.whenReady().then(() => {
   Menu.setApplicationMenu(null);
@@ -79,13 +158,14 @@ app.whenReady().then(() => {
 
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) {
+      userRequestedClose = false;
       createMainWindow();
     }
   });
 });
 
 app.on('window-all-closed', () => {
-  if (process.platform !== 'darwin') {
+  if (process.platform !== 'darwin' && userRequestedClose) {
     app.quit();
   }
 });

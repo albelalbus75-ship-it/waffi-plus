@@ -22,7 +22,8 @@
     "appId": "com.waffi.plus",
     "productName": "Waffi Plus",
     "directories": {
-      "output": "release"
+      "output": "release",
+      "buildResources": "resources"
     },
     "files": [
       "dist/**/*",
@@ -30,18 +31,30 @@
       "public/pwa-512x512.png",
       "!node_modules/**/*"
     ],
+    "extraResources": [
+      {
+        "from": "dist",
+        "to": "dist"
+      },
+      {
+        "from": "public/pwa-512x512.png",
+        "to": "pwa-512x512.png"
+      }
+    ],
     "win": {
       "target": [
-        {
-          "target": "portable",
-          "arch": [
-            "x64",
-            "ia32"
-          ]
-        }
+        "nsis"
       ],
       "icon": "public/pwa-512x512.png",
       "artifactName": "waffi-plus-${arch}.${ext}"
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "perMachine": false,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "Waffi Plus"
     }
   },
   "dependencies": {
