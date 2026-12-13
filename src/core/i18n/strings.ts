@@ -28,6 +28,8 @@ export interface AppStrings {
     reports: string;
     debtReceipt: string;
     accountStatement: string;
+    deviceSync: string;
+    systemAudit: string;
   };
   common: {
     search: string;
@@ -96,6 +98,8 @@ export const STRINGS: Record<Language, AppStrings> = {
       reports: 'مكتبة التقارير',
       debtReceipt: 'سند دين / استلام دين',
       accountStatement: 'كشف الحساب',
+      deviceSync: 'الربط والمزامنة',
+      systemAudit: 'فحص التقدم والعمليات',
     },
     common: {
       search: 'بحث',
@@ -195,6 +199,8 @@ export const STRINGS: Record<Language, AppStrings> = {
       reports: 'Reports Library',
       debtReceipt: 'Debt Receipt',
       accountStatement: 'Account Statement',
+      deviceSync: 'Device Sync',
+      systemAudit: 'System Audit',
     },
     common: {
       search: 'Search',

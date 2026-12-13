@@ -1119,6 +1119,7 @@ export function completeSaleInvoice(input: CompleteSaleInput): ErpInvoice {
     return {
       itemId: item.id,
       itemName: item.name,
+      barcode: item.barcode,
       unit: line.unit,
       unitMultiplier: mult,
       quantity: Math.round(line.quantity * 100) / 100,
@@ -1167,6 +1168,7 @@ export function completeSaleInvoice(input: CompleteSaleInput): ErpInvoice {
     partyId: input.customerId,
     partyName: resolvedPartyName,
     partyPhone: input.customerPhone?.trim() || undefined,
+    sellerName: input.userName?.trim() || 'البائع',
     priceTier: input.priceTier,
     paymentMethod: input.paymentMethod,
     discountMode: input.discountMode,
@@ -1606,6 +1608,7 @@ export function completePurchaseInvoice(input: CompletePurchaseInput): ErpInvoic
     return {
       itemId: item.id,
       itemName: item.name,
+      barcode: item.barcode,
       unit: line.unit,
       unitMultiplier: mult,
       quantity: Math.round(line.quantity * 100) / 100,

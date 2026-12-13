@@ -6,7 +6,6 @@ import {
   FileSpreadsheet,
   Phone,
   Plus,
-  Printer,
   RotateCcw,
   Trash2,
   Truck,
@@ -20,7 +19,6 @@ import {
 } from '../../domain/model/types';
 import { ErpParty, ErpPartyKind } from '../../domain/model/erpTypes';
 import {
-  formatDateDisplay,
   formatMinorAmount,
   getTodayIsoDate,
   minorToInputString,
@@ -47,14 +45,14 @@ import {
 } from '../../data/local/erpStore';
 import { convertMinorBySettings } from '../../core/erp/currencyUtils';
 import { useLedger } from '../../state/LedgerContext';
+import { PartyStatementModal } from './PartyStatementModal';
 
 export const PartyDebtSection: React.FC<{
   kind: ErpPartyKind;
   displayCurrency: Currency;
 }> = ({ kind, displayCurrency }) => {
   const { snapshot, activeUser, useCases, showToast } = useLedger();
-  const { customers, suppliers, invoices, partyPayments, salesReturns, purchaseReturns, currencySettings } =
-    useErpData();
+  const { customers, suppliers, invoices, currencySettings } = useErpData();
   const lang = snapshot.app_settings.language;
   const isAr = lang === Language.AR;
   const isCustomer = kind === 'CUSTOMER';
@@ -299,20 +297,6 @@ export const PartyDebtSection: React.FC<{
       showToast(err instanceof Error ? err.message : 'لا يمكن الحذف', 'error');
     }
   };
-
-  const statementData = useMemo(() => {
-    if (!statementParty) return { invs: [], pays: [], rets: [] };
-    const invs = invoices
-      .filter((i) => i.type === invoiceType && i.partyId === statementParty.id)
-      .sort((a, b) => b.date.localeCompare(a.date));
-    const pays = partyPayments
-      .filter((p) => p.partyKind === kind && p.partyId === statementParty.id)
-      .sort((a, b) => b.date.localeCompare(a.date));
-    const rets = (isCustomer ? salesReturns : purchaseReturns)
-      .filter((r) => r.partyId === statementParty.id)
-      .sort((a, b) => b.date.localeCompare(a.date));
-    return { invs, pays, rets };
-  }, [statementParty, invoices, invoiceType, partyPayments, kind, isCustomer, salesReturns, purchaseReturns]);
 
   return (
     <div className="space-y-4">
@@ -645,159 +629,13 @@ export const PartyDebtSection: React.FC<{
         )}
       </AppModal>
 
-      {/* Statement Modal */}
-      <AppModal
-        open={Boolean(statementParty)}
+      {/* Account Statement Modal */}
+      <PartyStatementModal
+        party={statementParty}
+        kind={kind}
+        displayCurrency={displayCurrency}
         onClose={() => setStatementParty(null)}
-        title={
-          statementParty
-            ? isAr
-              ? `كشف حساب: ${statementParty.name}`
-              : `Statement: ${statementParty.name}`
-            : ''
-        }
-        size="lg"
-      >
-        {statementParty && (
-          <div className="space-y-4">
-            <div className="p-3.5 rounded-2xl bg-[#0B3D2E] text-white border border-[#C9A227]/60 flex items-center justify-between">
-              <div>
-                <div className="text-xs text-[#E2C15A]">
-                  {isAr
-                    ? isCustomer
-                      ? 'المتبقي على الزبون (لك):'
-                      : 'المتبقي للمورد (عليك):'
-                    : 'Remaining Balance:'}
-                </div>
-                <div dir="ltr" className="text-xl font-extrabold font-num mt-0.5 w-fit">
-                  {formatMinorAmount(
-                    convertMinorBySettings(
-                      statementParty.debtMinor,
-                      statementParty.currency,
-                      displayCurrency,
-                      currencySettings
-                    ),
-                    displayCurrency,
-                    lang
-                  )}
-                </div>
-              </div>
-              <AppButton
-                size="sm"
-                variant="secondary"
-                icon={<Printer className="w-3.5 h-3.5" />}
-                onClick={() => window.print()}
-              >
-                {isAr ? 'طباعة' : 'Print'}
-              </AppButton>
-            </div>
-
-            <div className="border border-slate-200 dark:border-slate-800 rounded-xl divide-y divide-slate-100 dark:divide-slate-800 max-h-80 overflow-y-auto">
-              {statementData.invs.length === 0 &&
-              statementData.pays.length === 0 &&
-              statementData.rets.length === 0 ? (
-                <div className="p-6 text-center text-xs text-slate-500">
-                  {isAr ? 'لا توجد حركات أو فواتير مسجلة.' : 'No history yet.'}
-                </div>
-              ) : (
-                <>
-                  {statementData.invs.map((inv) => (
-                    <div
-                      key={inv.id}
-                      className="px-3.5 py-2.5 flex items-center justify-between text-xs"
-                    >
-                      <div>
-                        <span className="font-bold font-num text-[#0B3D2E] dark:text-[#C9A227]">
-                          {inv.invoiceNumber}
-                        </span>{' '}
-                        · <span className="font-num">{formatDateDisplay(inv.date, lang)}</span> ·{' '}
-                        <span>
-                          {inv.paymentMethod === 'CREDIT' ? (isAr ? 'آجل' : 'Credit') : isAr ? 'نقدي' : 'Paid'}
-                        </span>
-                        {inv.status === 'CANCELLED' && (
-                          <span className="ms-1.5 px-1.5 py-0.5 rounded bg-red-600 text-white text-[10px] font-bold">
-                            {isAr ? 'ملغية' : 'Cancelled'}
-                          </span>
-                        )}
-                      </div>
-                      <span dir="ltr" className="font-bold font-num">
-                        {formatMinorAmount(
-                          convertMinorBySettings(
-                            inv.totalMinor,
-                            inv.currency,
-                            displayCurrency,
-                            currencySettings
-                          ),
-                          displayCurrency,
-                          lang
-                        )}
-                      </span>
-                    </div>
-                  ))}
-                  {statementData.pays.map((pay) => (
-                    <div
-                      key={pay.id}
-                      className="px-3.5 py-2.5 flex items-center justify-between text-xs bg-emerald-50/50 dark:bg-emerald-950/20"
-                    >
-                      <div>
-                        <span className="font-bold font-num text-emerald-700 dark:text-emerald-400">
-                          {pay.paymentNumber}
-                        </span>{' '}
-                        · <span className="font-num">{formatDateDisplay(pay.date, lang)}</span> ·{' '}
-                        {isAr ? 'سداد دفعة' : 'Payment'}
-                      </div>
-                      <span dir="ltr" className="font-bold font-num text-emerald-700 dark:text-emerald-400">
-                        -
-                        {formatMinorAmount(
-                          convertMinorBySettings(
-                            pay.amountMinor,
-                            pay.currency,
-                            displayCurrency,
-                            currencySettings
-                          ),
-                          displayCurrency,
-                          lang
-                        )}
-                      </span>
-                    </div>
-                  ))}
-                  {statementData.rets.map((ret) => (
-                    <div
-                      key={ret.id}
-                      className="px-3.5 py-2.5 flex items-center justify-between text-xs bg-amber-50/40 dark:bg-amber-950/20"
-                    >
-                      <div>
-                        <span className="font-bold font-num text-amber-700">
-                          {ret.returnNumber}
-                        </span>{' '}
-                        · <span className="font-num">{formatDateDisplay(ret.date, lang)}</span> ·{' '}
-                        {isAr ? `مرتجع: ${ret.itemName}` : `Return: ${ret.itemName}`}
-                      </div>
-                      <span dir="ltr" className="font-bold font-num text-amber-700">
-                        -
-                        {formatMinorAmount(
-                          convertMinorBySettings(
-                            ret.refundTotalMinor,
-                            ret.currency,
-                            displayCurrency,
-                            currencySettings
-                          ),
-                          displayCurrency,
-                          lang
-                        )}
-                      </span>
-                    </div>
-                  ))}
-                </>
-              )}
-            </div>
-
-            <AppButton fullWidth variant="outline" onClick={() => setStatementParty(null)}>
-              {isAr ? 'إغلاق' : 'Close'}
-            </AppButton>
-          </div>
-        )}
-      </AppModal>
+      />
 
       {/* Delete Confirmation Modal */}
       <AppModal

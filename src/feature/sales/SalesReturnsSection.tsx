@@ -1,12 +1,12 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { BookOpen, CheckCircle2, RotateCcw } from 'lucide-react';
+import { BookOpen, CheckCircle2, Eye, RotateCcw } from 'lucide-react';
 import {
   Currency,
   Language,
   TransactionDirection,
   TransactionType,
 } from '../../domain/model/types';
-import { SALE_UNIT_CONFIG, SaleUnit } from '../../domain/model/erpTypes';
+import { SALE_UNIT_CONFIG, SalesReturnRecord, SaleUnit } from '../../domain/model/erpTypes';
 import {
   formatDateDisplay,
   formatMinorAmount,
@@ -17,6 +17,7 @@ import { AppButton, AppCard, EmptyState } from '../../core/designsystem/componen
 import { recordSalesReturn, useErpData } from '../../data/local/erpStore';
 import { convertMinorBySettings } from '../../core/erp/currencyUtils';
 import { useLedger } from '../../state/LedgerContext';
+import { ErpDocumentPreviewModal } from '../erp/ErpDocumentPreviewModal';
 
 export const SalesReturnsSection: React.FC<{
   displayCurrency: Currency;
@@ -42,6 +43,7 @@ export const SalesReturnsSection: React.FC<{
   const [returnQtyStr, setReturnQtyStr] = useState<string>('1');
   const [date, setDate] = useState<string>(getTodayIsoDate());
   const [notes, setNotes] = useState<string>('');
+  const [previewReturn, setPreviewReturn] = useState<SalesReturnRecord | null>(null);
 
   useEffect(() => {
     if (preselectedInvoiceId) {
@@ -117,6 +119,7 @@ export const SalesReturnsSection: React.FC<{
 
       setReturnQtyStr('1');
       setNotes('');
+      setPreviewReturn(rec);
       showToast(
         isAr
           ? `تم اعتماد المرتجع ${rec.returnNumber} وإرجاع ${rec.baseQtyRestored} حبة للمخزون وتسجيل القيد المحاسبي`
@@ -295,6 +298,7 @@ export const SalesReturnsSection: React.FC<{
                   <th className="px-4 py-2.5 text-start text-xs font-bold">{isAr ? 'الكمية المرتجعة' : 'Qty'}</th>
                   <th className="px-4 py-2.5 text-start text-xs font-bold">{isAr ? 'القيمة' : 'Value'}</th>
                   <th className="px-4 py-2.5 text-start text-xs font-bold">{isAr ? 'التاريخ' : 'Date'}</th>
+                  <th className="px-4 py-2.5 text-center text-xs font-bold">{isAr ? 'المستند' : 'Voucher'}</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
@@ -325,6 +329,16 @@ export const SalesReturnsSection: React.FC<{
                       <td className="px-4 py-2.5 text-xs font-num text-slate-500">
                         {formatDateDisplay(ret.date, lang)}
                       </td>
+                      <td className="px-4 py-2.5 text-center">
+                        <AppButton
+                          size="sm"
+                          variant="outline"
+                          icon={<Eye className="w-3.5 h-3.5" />}
+                          onClick={() => setPreviewReturn(ret)}
+                        >
+                          {isAr ? 'معاينة / طباعة' : 'Preview'}
+                        </AppButton>
+                      </td>
                     </tr>
                   );
                 })}
@@ -333,6 +347,11 @@ export const SalesReturnsSection: React.FC<{
           </div>
         )}
       </AppCard>
+
+      <ErpDocumentPreviewModal
+        doc={previewReturn ? { kind: 'SALE_RETURN', record: previewReturn } : null}
+        onClose={() => setPreviewReturn(null)}
+      />
     </div>
   );
 };

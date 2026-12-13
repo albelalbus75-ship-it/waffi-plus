@@ -1,5 +1,7 @@
-const { app, BrowserWindow, Menu, session, shell } = require('electron');
+const { app, BrowserWindow, ipcMain, Menu, session, shell } = require('electron');
 const fs = require('fs');
+const http = require('http');
+const os = require('os');
 const path = require('path');
 
 // Disable hardware acceleration immediately before app becomes ready to prevent instant crashes on older GPUs
@@ -13,6 +15,232 @@ app.setPath('userData', persistentUserData);
 
 let mainWindow = null;
 let userRequestedClose = false;
+
+const syncServerState = {
+  server: null,
+  running: false,
+  port: 47555,
+  pin: String(Math.floor(100000 + Math.random() * 900000)),
+  deviceName: os.hostname() || 'Waffi-Desktop',
+  latestPayload: null,
+  syncLog: [],
+};
+
+function getLocalLanIps() {
+  const ips = [];
+  const ifaces = os.networkInterfaces();
+  for (const name of Object.keys(ifaces)) {
+    const entries = ifaces[name] || [];
+    for (const entry of entries) {
+      if (entry && entry.family === 'IPv4' && !entry.internal) {
+        ips.push({ name, address: entry.address });
+      }
+    }
+  }
+  return ips;
+}
+
+function getSyncStatusSnapshot() {
+  const ips = getLocalLanIps();
+  return {
+    running: syncServerState.running,
+    port: syncServerState.port,
+    pin: syncServerState.pin,
+    deviceName: syncServerState.deviceName,
+    ips,
+    primaryUrl: ips[0]
+      ? `http://${ips[0].address}:${syncServerState.port}`
+      : `http://127.0.0.1:${syncServerState.port}`,
+    hasPayload: Boolean(syncServerState.latestPayload),
+    summary: syncServerState.latestPayload?.summary ?? null,
+    syncLog: syncServerState.syncLog.slice(0, 20),
+  };
+}
+
+function writeJsonResponse(res, statusCode, body) {
+  res.writeHead(statusCode, {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Access-Control-Allow-Origin': '*',
+    'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+    'Access-Control-Allow-Headers': 'Content-Type, X-Waffi-Pin, X-Waffi-Device',
+  });
+  res.end(JSON.stringify(body));
+}
+
+function startLanSyncServer(initialPayload) {
+  if (initialPayload) {
+    syncServerState.latestPayload = initialPayload;
+  }
+  if (syncServerState.server && syncServerState.running) {
+    return Promise.resolve(getSyncStatusSnapshot());
+  }
+
+  return new Promise((resolve, reject) => {
+    const server = http.createServer((req, res) => {
+      if (req.method === 'OPTIONS') {
+        res.writeHead(204, {
+          'Access-Control-Allow-Origin': '*',
+          'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+          'Access-Control-Allow-Headers': 'Content-Type, X-Waffi-Pin, X-Waffi-Device',
+        });
+        res.end();
+        return;
+      }
+
+      const urlPath = (req.url || '/').split('?')[0];
+      const reqPin = String(req.headers['x-waffi-pin'] || '').trim();
+      const clientDevice = String(req.headers['x-waffi-device'] || 'Android Device');
+
+      if (req.method === 'GET' && urlPath === '/api/ping') {
+        writeJsonResponse(res, 200, {
+          ok: true,
+          app: 'waffi-plus',
+          deviceName: syncServerState.deviceName,
+          port: syncServerState.port,
+        });
+        return;
+      }
+
+      if (reqPin !== syncServerState.pin) {
+        writeJsonResponse(res, 401, { ok: false, error: 'رمز الاقتران غير صحيح (Invalid PIN)' });
+        return;
+      }
+
+      if (req.method === 'GET' && urlPath === '/api/pair') {
+        writeJsonResponse(res, 200, {
+          ok: true,
+          deviceName: syncServerState.deviceName,
+          exportedAt: syncServerState.latestPayload?.exportedAt ?? null,
+          summary: syncServerState.latestPayload?.summary ?? null,
+        });
+        return;
+      }
+
+      if (req.method === 'GET' && urlPath === '/api/pull') {
+        if (!syncServerState.latestPayload) {
+          writeJsonResponse(res, 404, { ok: false, error: 'لا توجد بيانات جاهزة على سطح المكتب بعد' });
+          return;
+        }
+        syncServerState.syncLog.unshift({
+          id: `log_${Date.now()}`,
+          time: new Date().toISOString(),
+          direction: 'PULL_TO_MOBILE',
+          deviceName: clientDevice,
+          summary: syncServerState.latestPayload.summary,
+        });
+        writeJsonResponse(res, 200, { ok: true, payload: syncServerState.latestPayload });
+        return;
+      }
+
+      if (req.method === 'POST' && urlPath === '/api/push') {
+        const chunks = [];
+        let totalBytes = 0;
+        req.on('data', (chunk) => {
+          totalBytes += chunk.length;
+          if (totalBytes <= 25 * 1024 * 1024) {
+            chunks.push(chunk);
+          }
+        });
+        req.on('end', () => {
+          if (totalBytes > 25 * 1024 * 1024) {
+            writeJsonResponse(res, 413, { ok: false, error: 'حجم البيانات كبير جداً' });
+            return;
+          }
+          try {
+            const parsed = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+            const incomingPayload = parsed?.payload;
+            const mode = parsed?.mode === 'REPLACE' ? 'REPLACE' : 'MERGE';
+            if (
+              !incomingPayload ||
+              incomingPayload.format !== 'waffi-plus-full-backup' ||
+              !incomingPayload.storage
+            ) {
+              writeJsonResponse(res, 400, { ok: false, error: 'حزمة مزامنة غير صالحة' });
+              return;
+            }
+            const logEntry = {
+              id: `log_${Date.now()}`,
+              time: new Date().toISOString(),
+              direction: mode === 'MERGE' ? 'MERGE_FROM_MOBILE' : 'PUSH_FROM_MOBILE',
+              deviceName: clientDevice,
+              summary: incomingPayload.summary,
+            };
+            syncServerState.syncLog.unshift(logEntry);
+            if (mainWindow && !mainWindow.isDestroyed()) {
+              mainWindow.webContents.send('waffi-sync-incoming', {
+                payload: incomingPayload,
+                mode,
+                deviceName: clientDevice,
+                receivedAt: logEntry.time,
+              });
+            }
+            writeJsonResponse(res, 200, {
+              ok: true,
+              receivedAt: logEntry.time,
+              desktopPayload: syncServerState.latestPayload,
+            });
+          } catch (err) {
+            writeJsonResponse(res, 400, {
+              ok: false,
+              error: err instanceof Error ? err.message : 'Invalid JSON',
+            });
+          }
+        });
+        return;
+      }
+
+      writeJsonResponse(res, 404, { ok: false, error: 'Not found' });
+    });
+
+    const listenOnPort = (portToTry) => {
+      server.once('error', (err) => {
+        if (err && err.code === 'EADDRINUSE' && portToTry !== 0) {
+          listenOnPort(0);
+        } else {
+          reject(err);
+        }
+      });
+      server.listen(portToTry, '0.0.0.0', () => {
+        const addr = server.address();
+        syncServerState.server = server;
+        syncServerState.running = true;
+        syncServerState.port = typeof addr === 'object' && addr ? addr.port : portToTry;
+        resolve(getSyncStatusSnapshot());
+      });
+    };
+
+    listenOnPort(47555);
+  });
+}
+
+function stopLanSyncServer() {
+  return new Promise((resolve) => {
+    if (!syncServerState.server) {
+      syncServerState.running = false;
+      resolve(getSyncStatusSnapshot());
+      return;
+    }
+    syncServerState.server.close(() => {
+      syncServerState.server = null;
+      syncServerState.running = false;
+      resolve(getSyncStatusSnapshot());
+    });
+  });
+}
+
+ipcMain.handle('waffi-sync-start', async (_event, payload) => startLanSyncServer(payload));
+ipcMain.handle('waffi-sync-stop', async () => stopLanSyncServer());
+ipcMain.handle('waffi-sync-regen-pin', async () => {
+  syncServerState.pin = String(Math.floor(100000 + Math.random() * 900000));
+  return getSyncStatusSnapshot();
+});
+ipcMain.handle('waffi-sync-status', async () => getSyncStatusSnapshot());
+ipcMain.handle('waffi-sync-update-snapshot', async (_event, payload) => {
+  if (payload) {
+    syncServerState.latestPayload = payload;
+  }
+  return { ok: true, hasPayload: Boolean(syncServerState.latestPayload) };
+});
 
 process.on('uncaughtException', (error) => {
   console.log('[Waffi Plus] Uncaught Exception:', error);
@@ -133,6 +361,13 @@ function createMainWindow() {
 
 app.on('before-quit', () => {
   userRequestedClose = true;
+  if (syncServerState.server) {
+    try {
+      syncServerState.server.close();
+    } catch {
+      // ignore close errors during quit
+    }
+  }
 });
 
 app.whenReady().then(() => {

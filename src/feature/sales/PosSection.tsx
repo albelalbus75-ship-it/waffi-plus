@@ -4,11 +4,9 @@ import {
   Barcode,
   Camera,
   CheckCircle2,
-  MessageCircle,
   Minus,
   Package,
   Plus,
-  Printer,
   ShoppingCart,
   Trash2,
   UserPlus,
@@ -55,11 +53,7 @@ import { useLedger } from '../../state/LedgerContext';
 import { useUsbBarcodeScanner } from '../../core/erp/useUsbBarcodeScanner';
 import { BarcodeScannerModal } from '../inventory/BarcodeScannerModal';
 import { CategoryIcon } from '../inventory/CategoryIcon';
-import {
-  getPaymentMethodLabel,
-  printSaleInvoice,
-  shareSaleInvoiceWhatsApp,
-} from './saleInvoiceActions';
+import { ErpDocumentPreviewModal } from '../erp/ErpDocumentPreviewModal';
 
 interface CartLine {
   lineId: string;
@@ -75,7 +69,6 @@ export const PosSection: React.FC<{ displayCurrency: Currency }> = ({
   const { items, categories, customers, currencySettings } = useErpData();
   const lang = snapshot.app_settings.language;
   const isAr = lang === Language.AR;
-  const businessName = snapshot.app_settings.businessName || 'وَفّي - Waffi';
 
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedCategoryId, setSelectedCategoryId] = useState<string>('ALL');
@@ -984,86 +977,12 @@ export const PosSection: React.FC<{ displayCurrency: Currency }> = ({
         </form>
       </AppModal>
 
-      {/* Post-Sale Print & WhatsApp Modal */}
-      <AppModal
-        open={Boolean(completedInvoice)}
+      {/* Post-Sale Classic A4 Invoice Screen */}
+      <ErpDocumentPreviewModal
+        doc={completedInvoice ? { kind: 'SALE', invoice: completedInvoice } : null}
         onClose={() => setCompletedInvoice(null)}
-        title={
-          completedInvoice
-            ? isAr
-              ? `تم إتمام الفاتورة ${completedInvoice.invoiceNumber}`
-              : `Invoice ${completedInvoice.invoiceNumber} Completed`
-            : ''
-        }
-        size="md"
-      >
-        {completedInvoice && (
-          <div className="space-y-4">
-            <div className="p-4 rounded-2xl bg-[#0B3D2E] text-white border border-[#C9A227]/70 text-center space-y-1">
-              <div className="text-xs text-[#E2C15A] font-bold">
-                {completedInvoice.partyName || 'زبون نقدي'} ·{' '}
-                {getPaymentMethodLabel(completedInvoice.paymentMethod, isAr)}
-              </div>
-              <div dir="ltr" className="text-2xl font-extrabold font-num">
-                {formatMinorAmount(
-                  completedInvoice.totalMinor,
-                  completedInvoice.currency,
-                  lang
-                )}
-              </div>
-              {completedInvoice.paymentMethod === 'CREDIT' && (
-                <div className="text-xs font-bold text-amber-300 pt-1">
-                  تم تسجيل دين بقيمة{' '}
-                  {formatMinorAmount(
-                    completedInvoice.totalMinor,
-                    completedInvoice.currency,
-                    lang
-                  )}{' '}
-                  على الزبون
-                </div>
-              )}
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-              <AppButton
-                variant="primary"
-                fullWidth
-                icon={<Printer className="w-4 h-4 text-[#C9A227]" />}
-                onClick={() => {
-                  const ok = printSaleInvoice(completedInvoice, businessName, lang);
-                  if (!ok) {
-                    showToast(
-                      isAr ? 'اسمح بفتح النوافذ المنبثقة للطباعة' : 'Allow popups',
-                      'error'
-                    );
-                  }
-                }}
-              >
-                {isAr ? 'طباعة الفاتورة' : 'Print Invoice'}
-              </AppButton>
-
-              <AppButton
-                variant="success"
-                fullWidth
-                icon={<MessageCircle className="w-4 h-4" />}
-                onClick={() =>
-                  shareSaleInvoiceWhatsApp(completedInvoice, businessName, lang)
-                }
-              >
-                {isAr ? 'إرسال واتساب' : 'Send WhatsApp'}
-              </AppButton>
-            </div>
-
-            <AppButton
-              variant="outline"
-              fullWidth
-              onClick={() => setCompletedInvoice(null)}
-            >
-              {isAr ? 'فاتورة جديدة' : 'New Customer Invoice'}
-            </AppButton>
-          </div>
-        )}
-      </AppModal>
+        onNewSale={() => setCompletedInvoice(null)}
+      />
 
       {/* Camera Barcode Scanner for POS auto-add */}
       <BarcodeScannerModal

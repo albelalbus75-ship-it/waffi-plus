@@ -185,3 +185,196 @@ export function importFullLocalBackup(
     transactionsCount: ledger.ledger_transactions.length,
   };
 }
+
+type SyncRecordLike = {
+  id?: string;
+  itemId?: string;
+  updatedAt?: string;
+  createdAt?: string;
+  status?: string;
+};
+
+function getRecordStamp(rec: SyncRecordLike): string {
+  return rec.updatedAt || rec.createdAt || '';
+}
+
+function mergeRecordArrays<T extends SyncRecordLike>(
+  localArr: T[],
+  incomingArr: unknown
+): { merged: T[]; added: number; updated: number } {
+  if (!Array.isArray(incomingArr)) {
+    return { merged: localArr, added: 0, updated: 0 };
+  }
+  const map = new Map<string, T>();
+  for (let i = 0; i < localArr.length; i += 1) {
+    const rec = localArr[i];
+    const key = rec.id || rec.itemId || `local_${i}`;
+    map.set(key, rec);
+  }
+
+  let added = 0;
+  let updated = 0;
+
+  for (let i = 0; i < incomingArr.length; i += 1) {
+    const inc = incomingArr[i] as T;
+    if (!inc || typeof inc !== 'object') continue;
+    const key = inc.id || inc.itemId || `inc_${Date.now()}_${i}`;
+    const existing = map.get(key);
+    if (!existing) {
+      map.set(key, inc);
+      added += 1;
+      continue;
+    }
+
+    // Never un-cancel an invoice if either device cancelled it
+    if (existing.status === 'CANCELLED' && inc.status !== 'CANCELLED') {
+      continue;
+    }
+    if (inc.status === 'CANCELLED' && existing.status !== 'CANCELLED') {
+      map.set(key, inc);
+      updated += 1;
+      continue;
+    }
+
+    if (getRecordStamp(inc) > getRecordStamp(existing)) {
+      map.set(key, inc);
+      updated += 1;
+    }
+  }
+
+  return { merged: Array.from(map.values()), added, updated };
+}
+
+export function mergeFullLocalBackup(
+  payload: FullLocalBackupPayload,
+  db: LocalLedgerDatabase
+): { summary: FullLocalBackupSummary; addedCount: number; updatedCount: number } {
+  if (typeof window === 'undefined') {
+    throw new Error('التخزين المحلي غير متاح.');
+  }
+
+  let addedCount = 0;
+  let updatedCount = 0;
+
+  for (const key of ALL_BACKUP_KEYS) {
+    if (key === DB_STORAGE_KEY) continue;
+    if (!(key in payload.storage)) continue;
+    const incomingVal = payload.storage[key];
+
+    if (key === ERP_STORAGE_KEYS.currencySettings && incomingVal && typeof incomingVal === 'object') {
+      const rawLocal = window.localStorage.getItem(key);
+      const localObj = rawLocal ? (JSON.parse(rawLocal) as SyncRecordLike) : null;
+      const incObj = incomingVal as SyncRecordLike;
+      if (!localObj || getRecordStamp(incObj) > getRecordStamp(localObj)) {
+        window.localStorage.setItem(key, JSON.stringify(incomingVal));
+        updatedCount += 1;
+      }
+      continue;
+    }
+
+    if (key === ERP_STORAGE_KEYS.openingBalances && incomingVal && typeof incomingVal === 'object') {
+      const rawLocal = window.localStorage.getItem(key);
+      const localOb = rawLocal
+        ? (JSON.parse(rawLocal) as { locked?: boolean; entries?: SyncRecordLike[] })
+        : { entries: [] };
+      const incOb = incomingVal as { locked?: boolean; entries?: SyncRecordLike[] };
+      const { merged, added, updated } = mergeRecordArrays(
+        Array.isArray(localOb.entries) ? localOb.entries : [],
+        incOb.entries
+      );
+      addedCount += added;
+      updatedCount += updated;
+      window.localStorage.setItem(
+        key,
+        JSON.stringify({
+          ...localOb,
+          ...incOb,
+          locked: Boolean(localOb.locked || incOb.locked),
+          entries: merged,
+        })
+      );
+      continue;
+    }
+
+    if (Array.isArray(incomingVal)) {
+      const rawLocal = window.localStorage.getItem(key);
+      let localArr: SyncRecordLike[] = [];
+      if (rawLocal) {
+        try {
+          const parsed = JSON.parse(rawLocal);
+          if (Array.isArray(parsed)) localArr = parsed as SyncRecordLike[];
+        } catch {
+          localArr = [];
+        }
+      }
+      const { merged, added, updated } = mergeRecordArrays(localArr, incomingVal);
+      addedCount += added;
+      updatedCount += updated;
+      window.localStorage.setItem(key, JSON.stringify(merged));
+    }
+  }
+
+  const ledgerData = payload.storage[DB_STORAGE_KEY];
+  if (ledgerData && typeof ledgerData === 'object') {
+    const incoming = ledgerData as Record<string, unknown>;
+    db.runInTransaction((draft) => {
+      const mergeField = <T extends SyncRecordLike>(current: T[], incField: unknown): T[] => {
+        const res = mergeRecordArrays(current, incField);
+        addedCount += res.added;
+        updatedCount += res.updated;
+        return res.merged;
+      };
+      draft.accounts = mergeField(draft.accounts as SyncRecordLike[], incoming.accounts) as typeof draft.accounts;
+      draft.ledger_transactions = mergeField(
+        draft.ledger_transactions as SyncRecordLike[],
+        incoming.ledger_transactions
+      ) as typeof draft.ledger_transactions;
+      draft.attachments = mergeField(
+        draft.attachments as SyncRecordLike[],
+        incoming.attachments
+      ) as typeof draft.attachments;
+      draft.cash_accounts = mergeField(
+        draft.cash_accounts as SyncRecordLike[],
+        incoming.cash_accounts
+      ) as typeof draft.cash_accounts;
+      draft.payment_promises = mergeField(
+        draft.payment_promises as SyncRecordLike[],
+        incoming.payment_promises
+      ) as typeof draft.payment_promises;
+      draft.reminders = mergeField(
+        draft.reminders as SyncRecordLike[],
+        incoming.reminders
+      ) as typeof draft.reminders;
+      draft.debt_receipts = mergeField(
+        draft.debt_receipts as SyncRecordLike[],
+        incoming.debt_receipts
+      ) as typeof draft.debt_receipts;
+      draft.vouchers = mergeField(
+        draft.vouchers as SyncRecordLike[],
+        incoming.vouchers
+      ) as typeof draft.vouchers;
+      draft.debt_payments = mergeField(
+        draft.debt_payments as SyncRecordLike[],
+        incoming.debt_payments
+      ) as typeof draft.debt_payments;
+    });
+  }
+
+  refreshErpListeners();
+  const erp = getErpSnapshot();
+  const ledger = db.getSnapshot();
+  return {
+    addedCount,
+    updatedCount,
+    summary: {
+      itemsCount: erp.items.length,
+      categoriesCount: erp.categories.length,
+      invoicesCount: erp.invoices.length,
+      customersCount: erp.customers.length,
+      suppliersCount: erp.suppliers.length,
+      journalEntriesCount: erp.journalEntries.length,
+      accountsCount: ledger.accounts.length,
+      transactionsCount: ledger.ledger_transactions.length,
+    },
+  };
+}

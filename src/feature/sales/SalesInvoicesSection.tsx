@@ -8,7 +8,7 @@ import {
   RotateCcw,
 } from 'lucide-react';
 import { Currency, Language } from '../../domain/model/types';
-import { ErpInvoice, SALE_UNIT_CONFIG } from '../../domain/model/erpTypes';
+import { ErpInvoice } from '../../domain/model/erpTypes';
 import {
   formatDateDisplay,
   formatMinorAmount,
@@ -24,21 +24,18 @@ import {
 import { cancelSaleInvoice, useErpData } from '../../data/local/erpStore';
 import { convertMinorBySettings } from '../../core/erp/currencyUtils';
 import { useLedger } from '../../state/LedgerContext';
-import {
-  getPaymentMethodLabel,
-  printSaleInvoice,
-  shareSaleInvoiceWhatsApp,
-} from './saleInvoiceActions';
+import { ErpDocumentPreviewModal } from '../erp/ErpDocumentPreviewModal';
+import { getPaymentMethodLabel } from './saleInvoiceActions';
 
 export const SalesInvoicesSection: React.FC<{
   displayCurrency: Currency;
   onStartReturn: (invoiceId: string) => void;
-}> = ({ displayCurrency, onStartReturn }) => {
+  onNewSale?: () => void;
+}> = ({ displayCurrency, onStartReturn, onNewSale }) => {
   const { snapshot, activeUser, showToast } = useLedger();
   const { invoices, currencySettings } = useErpData();
   const lang = snapshot.app_settings.language;
   const isAr = lang === Language.AR;
-  const businessName = snapshot.app_settings.businessName || 'وَفّي - Waffi';
 
   const [query, setQuery] = useState('');
   const [dateFilter, setDateFilter] = useState('');
@@ -232,7 +229,7 @@ export const SalesInvoicesSection: React.FC<{
                             icon={<Eye className="w-3.5 h-3.5" />}
                             onClick={() => setSelectedInvoice(inv)}
                           >
-                            {isAr ? 'تفاصيل' : 'View'}
+                            {isAr ? 'معاينة / طباعة' : 'Preview'}
                           </AppButton>
                           {!isCancelled && (
                             <>
@@ -265,119 +262,20 @@ export const SalesInvoicesSection: React.FC<{
         </AppCard>
       )}
 
-      {/* Invoice Details Modal */}
-      <AppModal
-        open={Boolean(selectedInvoice)}
+      {/* Invoice Preview & Print Modal */}
+      <ErpDocumentPreviewModal
+        doc={selectedInvoice ? { kind: 'SALE', invoice: selectedInvoice } : null}
         onClose={() => setSelectedInvoice(null)}
-        title={
-          selectedInvoice
-            ? isAr
-              ? `تفاصيل الفاتورة ${selectedInvoice.invoiceNumber}`
-              : `Invoice ${selectedInvoice.invoiceNumber}`
-            : ''
+        onNewSale={() => {
+          setSelectedInvoice(null);
+          onNewSale?.();
+        }}
+        onRequestCancel={
+          selectedInvoice && selectedInvoice.status !== 'CANCELLED'
+            ? () => setPendingCancel(selectedInvoice)
+            : undefined
         }
-        size="lg"
-      >
-        {selectedInvoice && (
-          <div className="space-y-4">
-            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5 text-xs bg-slate-50 dark:bg-slate-800/50 p-3 rounded-xl border border-slate-200 dark:border-slate-700">
-              <div>
-                <span className="text-slate-500">{isAr ? 'الزبون:' : 'Customer:'}</span>{' '}
-                <strong className="text-slate-900 dark:text-white">
-                  {selectedInvoice.partyName || 'زبون نقدي'}
-                </strong>
-              </div>
-              <div>
-                <span className="text-slate-500">{isAr ? 'التاريخ:' : 'Date:'}</span>{' '}
-                <strong className="font-num">{selectedInvoice.date}</strong>
-              </div>
-              <div>
-                <span className="text-slate-500">{isAr ? 'الدفع:' : 'Method:'}</span>{' '}
-                <strong>{getPaymentMethodLabel(selectedInvoice.paymentMethod, isAr)}</strong>
-              </div>
-            </div>
-
-            <div className="border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
-              <table className="w-full text-start text-xs border-collapse">
-                <thead>
-                  <tr className="bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200">
-                    <th className="px-3 py-2 text-start">{isAr ? 'الصنف' : 'Item'}</th>
-                    <th className="px-3 py-2 text-start">{isAr ? 'الوحدة' : 'Unit'}</th>
-                    <th className="px-3 py-2 text-start">{isAr ? 'الكمية' : 'Qty'}</th>
-                    <th className="px-3 py-2 text-start">{isAr ? 'المرتجع' : 'Returned'}</th>
-                    <th className="px-3 py-2 text-start">{isAr ? 'الإجمالي' : 'Total'}</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                  {selectedInvoice.items.map((line, i) => (
-                    <tr key={`${line.itemId}_${i}`}>
-                      <td className="px-3 py-2 font-bold">{line.itemName}</td>
-                      <td className="px-3 py-2">
-                        {line.unit
-                          ? isAr
-                            ? SALE_UNIT_CONFIG[line.unit].labelAr
-                            : SALE_UNIT_CONFIG[line.unit].labelEn
-                          : 'حبة'}
-                      </td>
-                      <td className="px-3 py-2 font-num">{line.quantity}</td>
-                      <td className="px-3 py-2 font-num text-amber-700 dark:text-amber-400">
-                        {line.returnedQty ?? 0}
-                      </td>
-                      <td className="px-3 py-2 font-num font-bold">
-                        <span dir="ltr">
-                          {formatMinorAmount(
-                            line.lineTotalMinor,
-                            selectedInvoice.currency,
-                            lang
-                          )}
-                        </span>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-
-            <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700 space-y-1.5 text-xs">
-              <div className="flex justify-between">
-                <span>{isAr ? 'الإجمالي قبل الخصم:' : 'Subtotal:'}</span>
-                <span dir="ltr" className="font-num font-bold">
-                  {formatMinorAmount(selectedInvoice.subtotalMinor, selectedInvoice.currency, lang)}
-                </span>
-              </div>
-              <div className="flex justify-between">
-                <span>{isAr ? 'الخصم:' : 'Discount:'}</span>
-                <span dir="ltr" className="font-num font-bold">
-                  {formatMinorAmount(selectedInvoice.discountMinor, selectedInvoice.currency, lang)}
-                </span>
-              </div>
-              <div className="flex justify-between pt-1.5 border-t border-slate-200 dark:border-slate-700 text-sm font-extrabold text-[#0B3D2E] dark:text-[#E2C15A]">
-                <span>{isAr ? 'الإجمالي النهائي:' : 'Final Total:'}</span>
-                <span dir="ltr" className="font-num">
-                  {formatMinorAmount(selectedInvoice.totalMinor, selectedInvoice.currency, lang)}
-                </span>
-              </div>
-            </div>
-
-            <div className="grid grid-cols-2 gap-2.5">
-              <AppButton
-                variant="primary"
-                icon={<Printer className="w-4 h-4 text-[#C9A227]" />}
-                onClick={() => printSaleInvoice(selectedInvoice, businessName, lang)}
-              >
-                {isAr ? 'طباعة الفاتورة' : 'Print'}
-              </AppButton>
-              <AppButton
-                variant="success"
-                icon={<MessageCircle className="w-4 h-4" />}
-                onClick={() => shareSaleInvoiceWhatsApp(selectedInvoice, businessName, lang)}
-              >
-                {isAr ? 'إرسال واتساب' : 'WhatsApp'}
-              </AppButton>
-            </div>
-          </div>
-        )}
-      </AppModal>
+      />
 
       {/* Cancel Invoice Confirmation */}
       <AppModal

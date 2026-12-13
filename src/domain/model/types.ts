@@ -95,6 +95,8 @@ export type AppDestination =
   | 'developer'
   | 'debt_receipt'
   | 'account_statement'
+  | 'device_sync'
+  | 'system_audit'
   | 'referral';
 
 export interface DebtReceipt {
@@ -273,6 +275,9 @@ export interface AppSettingsEntity {
   language: Language;
   defaultCurrency: Currency;
   businessName: string;
+  businessSubtitle?: string;
+  businessPhone?: string;
+  businessAddress?: string;
   theme: ThemeMode;
   appLockEnabled: boolean;
   /** Salted SHA-256 hash of PIN — never stored as plaintext */

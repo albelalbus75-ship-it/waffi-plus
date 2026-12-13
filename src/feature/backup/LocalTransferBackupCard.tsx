@@ -3,6 +3,7 @@ import {
   AlertTriangle,
   Download,
   HardDrive,
+  MonitorSmartphone,
   Upload,
 } from 'lucide-react';
 import { Language } from '../../domain/model/types';
@@ -17,7 +18,7 @@ import { useErpData } from '../../data/local/erpStore';
 import { useLedger } from '../../state/LedgerContext';
 
 export const LocalTransferBackupCard: React.FC = () => {
-  const { snapshot, db, showToast } = useLedger();
+  const { snapshot, db, showToast, setActiveTab, setActiveOverlay } = useLedger();
   const erp = useErpData();
   const lang = snapshot.app_settings.language;
   const isAr = lang === Language.AR;
@@ -143,6 +144,20 @@ export const LocalTransferBackupCard: React.FC = () => {
             {isAr ? 'استيراد من ملف' : 'Import Backup File'}
           </AppButton>
         </div>
+
+        <AppButton
+          fullWidth
+          variant="secondary"
+          icon={<MonitorSmartphone className="w-4 h-4 text-[#0B3D2E]" />}
+          onClick={() => {
+            setActiveOverlay(null);
+            setActiveTab('device_sync');
+          }}
+        >
+          {isAr
+            ? 'فتح شاشة الربط والمزامنة بين الجوال وسطح المكتب (QR / واي فاي)'
+            : 'Open Android ↔ Desktop Sync Screen'}
+        </AppButton>
       </div>
 
       {/* Import Confirmation Modal */}

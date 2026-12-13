@@ -7,6 +7,7 @@ import {
   Bot,
   CalendarCheck2,
   CheckCircle2,
+  ClipboardCheck,
   Cloud,
   FileSpreadsheet,
   FolderKanban,
@@ -15,6 +16,7 @@ import {
   Info,
   LogOut,
   Menu,
+  MonitorSmartphone,
   Package,
   Plus,
   RefreshCw,
@@ -59,6 +61,14 @@ import { ReportsLibraryScreen } from './feature/reports/ReportsLibraryScreen';
 import { AccountStatementScreen } from './feature/statement/AccountStatementScreen';
 import { SettingsModal } from './feature/settings/SettingsModal';
 import { BackupScreen } from './feature/backup/BackupScreen';
+import { DeviceSyncScreen } from './feature/sync/DeviceSyncScreen';
+import { SystemAuditScreen } from './feature/audit/SystemAuditScreen';
+import {
+  buildFullLocalBackup,
+  importFullLocalBackup,
+  mergeFullLocalBackup,
+} from './core/backup/fullLocalBackup';
+import { getWaffiDesktopBridge } from './core/sync/desktopSyncBridge';
 import { RemindersModal } from './feature/reminders/RemindersModal';
 import { GlobalSearchModal } from './feature/search/GlobalSearchModal';
 import { WaffiAssistantWidget } from './feature/assistant/WaffiAssistantWidget';
@@ -125,6 +135,7 @@ const AboutAppModal: React.FC<{
 const WaffiShell: React.FC = () => {
   const {
     snapshot,
+    db,
     authReady,
     firebaseUser,
     activeUser,
@@ -201,6 +212,37 @@ const WaffiShell: React.FC = () => {
       active = false;
     };
   }, [authReady, activeUser, isLocked]);
+
+  useEffect(() => {
+    const bridge = getWaffiDesktopBridge();
+    if (!bridge?.onSyncIncoming) return;
+    const unsubscribe = bridge.onSyncIncoming((incoming) => {
+      try {
+        if (incoming.mode === 'REPLACE') {
+          const res = importFullLocalBackup(incoming.payload, db);
+          showToast(
+            `تم استلام واستبدال البيانات من ${incoming.deviceName} (${res.itemsCount} صنف)`,
+            'info'
+          );
+        } else {
+          const res = mergeFullLocalBackup(incoming.payload, db);
+          showToast(
+            `تمت المزامنة والدمج من ${incoming.deviceName} (+${res.addedCount} سجل، ${res.updatedCount} محدّث)`,
+            'success'
+          );
+        }
+        if (bridge.syncUpdateSnapshot) {
+          void bridge.syncUpdateSnapshot(buildFullLocalBackup(db));
+        }
+      } catch (err) {
+        showToast(
+          err instanceof Error ? err.message : 'تعذر دمج بيانات المزامنة الواردة',
+          'error'
+        );
+      }
+    });
+    return unsubscribe;
+  }, [db, showToast]);
 
   const handleShareApp = async () => {
     const result = await shareWaffiApp();
@@ -318,6 +360,16 @@ const WaffiShell: React.FC = () => {
       label: s.nav.accountStatement,
       icon: <FileSpreadsheet className="w-4 h-4" />,
     },
+    {
+      id: 'device_sync',
+      label: s.nav.deviceSync,
+      icon: <MonitorSmartphone className="w-4 h-4" />,
+    },
+    {
+      id: 'system_audit',
+      label: s.nav.systemAudit,
+      icon: <ClipboardCheck className="w-4 h-4" />,
+    },
   ];
 
   const renderMainScreen = () => {
@@ -349,6 +401,10 @@ const WaffiShell: React.FC = () => {
         return <ReportsLibraryScreen />;
       case 'backup':
         return <BackupScreen />;
+      case 'device_sync':
+        return <DeviceSyncScreen />;
+      case 'system_audit':
+        return <SystemAuditScreen />;
       case 'developer':
         return <DeveloperContactScreen onBack={() => setActiveTab('home')} />;
       case 'account_statement':

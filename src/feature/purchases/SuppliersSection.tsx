@@ -5,7 +5,6 @@ import {
   FileSpreadsheet,
   Phone,
   Plus,
-  Printer,
   RotateCcw,
   Trash2,
   Truck,
@@ -13,7 +12,6 @@ import {
 import { Currency, Language } from '../../domain/model/types';
 import { ErpParty } from '../../domain/model/erpTypes';
 import {
-  formatDateDisplay,
   formatMinorAmount,
   normalizeArabicDigits,
 } from '../../core/formatting/formatters';
@@ -32,12 +30,13 @@ import {
 } from '../../data/local/erpStore';
 import { convertMinorBySettings } from '../../core/erp/currencyUtils';
 import { useLedger } from '../../state/LedgerContext';
+import { PartyStatementModal } from '../accounting/PartyStatementModal';
 
 export const SuppliersSection: React.FC<{ displayCurrency: Currency }> = ({
   displayCurrency,
 }) => {
   const { snapshot, showToast } = useLedger();
-  const { suppliers, invoices, purchaseReturns, currencySettings } = useErpData();
+  const { suppliers, invoices, currencySettings } = useErpData();
   const lang = snapshot.app_settings.language;
   const isAr = lang === Language.AR;
 
@@ -139,17 +138,6 @@ export const SuppliersSection: React.FC<{ displayCurrency: Currency }> = ({
       'info'
     );
   };
-
-  const statementRecords = useMemo(() => {
-    if (!statementSupplier) return { invs: [], rets: [] };
-    const invs = invoices
-      .filter((i) => i.type === 'PURCHASE' && i.partyId === statementSupplier.id)
-      .sort((a, b) => b.date.localeCompare(a.date));
-    const rets = purchaseReturns
-      .filter((r) => r.partyId === statementSupplier.id)
-      .sort((a, b) => b.date.localeCompare(a.date));
-    return { invs, rets };
-  }, [statementSupplier, invoices, purchaseReturns]);
 
   return (
     <div className="space-y-4">
@@ -374,130 +362,12 @@ export const SuppliersSection: React.FC<{ displayCurrency: Currency }> = ({
       </AppModal>
 
       {/* Supplier Account Statement Modal */}
-      <AppModal
-        open={Boolean(statementSupplier)}
+      <PartyStatementModal
+        party={statementSupplier}
+        kind="SUPPLIER"
+        displayCurrency={displayCurrency}
         onClose={() => setStatementSupplier(null)}
-        title={
-          statementSupplier
-            ? isAr
-              ? `كشف حساب المورد: ${statementSupplier.name}`
-              : `Statement: ${statementSupplier.name}`
-            : ''
-        }
-        size="lg"
-      >
-        {statementSupplier && (
-          <div className="space-y-4">
-            <div className="p-3.5 rounded-2xl bg-[#0B3D2E] text-white border border-[#C9A227]/60 flex items-center justify-between">
-              <div>
-                <div className="text-xs text-[#E2C15A]">
-                  {isAr ? 'الرصيد المستحق للمورد (عليك):' : 'Balance Owed to Supplier:'}
-                </div>
-                <div dir="ltr" className="text-xl font-extrabold font-num mt-0.5 w-fit">
-                  {formatMinorAmount(
-                    convertMinorBySettings(
-                      statementSupplier.debtMinor,
-                      statementSupplier.currency,
-                      displayCurrency,
-                      currencySettings
-                    ),
-                    displayCurrency,
-                    lang
-                  )}
-                </div>
-              </div>
-              <AppButton
-                size="sm"
-                variant="secondary"
-                icon={<Printer className="w-3.5 h-3.5" />}
-                onClick={() => window.print()}
-              >
-                {isAr ? 'طباعة' : 'Print'}
-              </AppButton>
-            </div>
-
-            <div className="space-y-2">
-              <div className="text-xs font-bold text-slate-700 dark:text-slate-200">
-                {isAr
-                  ? `فواتير الشراء (${statementRecords.invs.length}) ومرتجعات المشتريات (${statementRecords.rets.length})`
-                  : 'Invoices & Returns'}
-              </div>
-              {statementRecords.invs.length === 0 && statementRecords.rets.length === 0 ? (
-                <p className="text-xs text-slate-500 py-4 text-center">
-                  {isAr ? 'لا توجد حركات مسجلة لهذا المورد بعد.' : 'No transactions yet.'}
-                </p>
-              ) : (
-                <div className="border border-slate-200 dark:border-slate-800 rounded-xl divide-y divide-slate-100 dark:divide-slate-800 max-h-72 overflow-y-auto">
-                  {statementRecords.invs.map((inv) => (
-                    <div
-                      key={inv.id}
-                      className="px-3.5 py-2.5 flex items-center justify-between text-xs"
-                    >
-                      <div>
-                        <span className="font-bold font-num text-[#0B3D2E] dark:text-[#C9A227]">
-                          {inv.invoiceNumber}
-                        </span>{' '}
-                        · <span className="font-num">{formatDateDisplay(inv.date, lang)}</span>
-                        {inv.status === 'CANCELLED' && (
-                          <span className="ms-2 px-1.5 py-0.5 rounded bg-red-600 text-white text-[10px] font-bold">
-                            {isAr ? 'ملغية' : 'Cancelled'}
-                          </span>
-                        )}
-                      </div>
-                      <span dir="ltr" className="font-bold font-num">
-                        {formatMinorAmount(
-                          convertMinorBySettings(
-                            inv.totalMinor,
-                            inv.currency,
-                            displayCurrency,
-                            currencySettings
-                          ),
-                          displayCurrency,
-                          lang
-                        )}
-                      </span>
-                    </div>
-                  ))}
-                  {statementRecords.rets.map((ret) => (
-                    <div
-                      key={ret.id}
-                      className="px-3.5 py-2.5 flex items-center justify-between text-xs bg-amber-50/40 dark:bg-amber-950/20"
-                    >
-                      <div>
-                        <span className="font-bold font-num text-amber-700">
-                          {ret.returnNumber}
-                        </span>{' '}
-                        · {ret.itemName} ({ret.returnedQty})
-                      </div>
-                      <span dir="ltr" className="font-bold font-num text-emerald-700">
-                        -
-                        {formatMinorAmount(
-                          convertMinorBySettings(
-                            ret.refundTotalMinor,
-                            ret.currency,
-                            displayCurrency,
-                            currencySettings
-                          ),
-                          displayCurrency,
-                          lang
-                        )}
-                      </span>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </div>
-
-            <AppButton
-              fullWidth
-              variant="outline"
-              onClick={() => setStatementSupplier(null)}
-            >
-              {isAr ? 'إغلاق' : 'Close'}
-            </AppButton>
-          </div>
-        )}
-      </AppModal>
+      />
 
       {/* Delete Confirmation Modal (only when 0 invoices) */}
       <AppModal

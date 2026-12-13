@@ -45,6 +45,11 @@ export const SettingsModal: React.FC<{ open: boolean; onClose: () => void }> = (
   const isAr = lang === Language.AR;
 
   const [businessName, setBusinessName] = useState(settings.businessName);
+  const [businessSubtitle, setBusinessSubtitle] = useState(
+    settings.businessSubtitle ?? 'للجوالات والإكسسوارات'
+  );
+  const [businessPhone, setBusinessPhone] = useState(settings.businessPhone ?? '');
+  const [businessAddress, setBusinessAddress] = useState(settings.businessAddress ?? '');
   const [newPin, setNewPin] = useState('');
   const [pinError, setPinError] = useState('');
   const [bioLoading, setBioLoading] = useState(false);
@@ -106,8 +111,13 @@ export const SettingsModal: React.FC<{ open: boolean; onClose: () => void }> = (
   };
 
   const handleSaveBusinessName = () => {
-    settingsRepo.updateSettings({ businessName: businessName.trim() });
-    showToast(isAr ? 'تم تحديث اسم النشاط' : 'Business name saved', 'success');
+    settingsRepo.updateSettings({
+      businessName: businessName.trim(),
+      businessSubtitle: businessSubtitle.trim(),
+      businessPhone: businessPhone.trim(),
+      businessAddress: businessAddress.trim(),
+    });
+    showToast(isAr ? 'تم تحديث بيانات المحل والفواتير' : 'Business info saved', 'success');
   };
 
   const handleSetPin = async () => {
@@ -216,22 +226,45 @@ export const SettingsModal: React.FC<{ open: boolean; onClose: () => void }> = (
       size="lg"
     >
       <div className="max-h-[78vh] overflow-y-auto px-1 pb-16 pb-safe space-y-5">
-        {/* Business Name */}
-        <div className="space-y-2">
+        {/* Business Profile (Used on Classic A4 Invoices & Reports) */}
+        <div className="space-y-2.5">
           <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
-            {isAr ? 'اسم النشاط التجاري' : 'Business Name'}
+            {isAr ? 'اسم النشاط التجاري (يظهر في ترويسة الفاتورة)' : 'Business Name'}
           </label>
           <div className="flex gap-2">
             <input
               type="text"
               value={businessName}
               onChange={(e) => setBusinessName(e.target.value)}
-              placeholder={isAr ? 'مثال: مؤسسة الأمانة' : 'Your shop or business name'}
+              placeholder={isAr ? 'مثال: waffi-plus' : 'Your shop or business name'}
               className="flex-1 min-h-[42px] px-3.5 py-2 text-sm bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-xl text-slate-900 dark:text-slate-100"
             />
             <AppButton size="sm" onClick={handleSaveBusinessName}>
               {isAr ? 'حفظ' : 'Save'}
             </AppButton>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+            <input
+              type="text"
+              value={businessSubtitle}
+              onChange={(e) => setBusinessSubtitle(e.target.value)}
+              placeholder={isAr ? 'النشاط: للجوالات والإكسسوارات' : 'Subtitle'}
+              className="min-h-[38px] px-3 py-1.5 text-xs bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-xl text-slate-900 dark:text-slate-100"
+            />
+            <input
+              type="text"
+              value={businessPhone}
+              onChange={(e) => setBusinessPhone(e.target.value)}
+              placeholder={isAr ? 'جوال المحل للفواتير' : 'Store Phone'}
+              className="min-h-[38px] px-3 py-1.5 text-xs font-num bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-xl text-slate-900 dark:text-slate-100"
+            />
+            <input
+              type="text"
+              value={businessAddress}
+              onChange={(e) => setBusinessAddress(e.target.value)}
+              placeholder={isAr ? 'عنوان المحل للفواتير' : 'Store Address'}
+              className="min-h-[38px] px-3 py-1.5 text-xs bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-xl text-slate-900 dark:text-slate-100"
+            />
           </div>
         </div>
 

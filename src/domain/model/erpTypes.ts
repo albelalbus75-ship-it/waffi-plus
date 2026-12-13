@@ -222,6 +222,7 @@ export type ErpInvoiceStatus = 'ACTIVE' | 'CANCELLED';
 export interface ErpInvoiceLine {
   itemId: string;
   itemName: string;
+  barcode?: string;
   unit?: SaleUnit;
   unitMultiplier?: number;
   quantity: number;
@@ -239,6 +240,7 @@ export interface ErpInvoice {
   partyId?: string;
   partyName?: string;
   partyPhone?: string;
+  sellerName?: string;
   priceTier?: PriceTier;
   paymentMethod?: SalePaymentMethod;
   discountMode?: DiscountMode;
@@ -246,6 +248,7 @@ export interface ErpInvoice {
   items: ErpInvoiceLine[];
   subtotalMinor: number;
   discountMinor: number;
+  taxMinor?: number;
   totalMinor: number;
   paidMinor: number;
   remainingMinor: number;

@@ -329,6 +329,7 @@ export const SalesScreen: React.FC = () => {
         <SalesInvoicesSection
           displayCurrency={displayCurrency}
           onStartReturn={handleStartReturn}
+          onNewSale={() => setActiveTab('POS')}
         />
       )}
       {activeTab === 'RETURNS' && (
