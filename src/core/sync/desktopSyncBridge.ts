@@ -32,6 +32,21 @@ export interface IncomingSyncEvent {
   receivedAt: string;
 }
 
+export interface ElectronUpdaterEvent {
+  type: 'checking' | 'available' | 'not-available' | 'progress' | 'downloaded' | 'error';
+  info?: {
+    version?: string;
+    releaseDate?: string;
+    releaseNotes?: string;
+    totalSizeBytes?: number;
+  };
+  percent?: number;
+  transferred?: number;
+  total?: number;
+  bytesPerSecond?: number;
+  message?: string;
+}
+
 export interface WaffiDesktopBridge {
   isElectron: boolean;
   platform: string;
@@ -42,6 +57,15 @@ export interface WaffiDesktopBridge {
   syncGetStatus?: () => Promise<DesktopSyncStatus>;
   syncUpdateSnapshot?: (payload: FullLocalBackupPayload) => Promise<{ ok: boolean }>;
   onSyncIncoming?: (cb: (event: IncomingSyncEvent) => void) => () => void;
+  updaterCheck?: () => Promise<{ ok: boolean; version?: string; error?: string }>;
+  updaterDownload?: () => Promise<{ ok: boolean; error?: string }>;
+  updaterInstallAndRestart?: () => Promise<{ ok: boolean }>;
+  updaterSetAutoCheck?: (enabled: boolean) => Promise<{ ok: boolean; autoCheck: boolean }>;
+  savePreUpdateBackup?: (
+    fileName: string,
+    content: string
+  ) => Promise<{ ok: boolean; path?: string; directory?: string; error?: string }>;
+  onUpdaterEvent?: (cb: (event: ElectronUpdaterEvent) => void) => () => void;
 }
 
 export function getWaffiDesktopBridge(): WaffiDesktopBridge | null {

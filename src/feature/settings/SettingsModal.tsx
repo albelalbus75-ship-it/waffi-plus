@@ -33,6 +33,7 @@ import {
   setAutoUpdateCheckEnabled,
 } from '../../core/update/appUpdateService';
 import { AppUpdateModal } from '../update/AppUpdateModal';
+import { UpdatesPanel } from '../update/UpdatesPanel';
 import { LocalTransferBackupCard } from '../backup/LocalTransferBackupCard';
 
 export const SettingsModal: React.FC<{ open: boolean; onClose: () => void }> = ({
@@ -54,6 +55,7 @@ export const SettingsModal: React.FC<{ open: boolean; onClose: () => void }> = (
   const [pinError, setPinError] = useState('');
   const [bioLoading, setBioLoading] = useState(false);
   const [confirmReset, setConfirmReset] = useState(false);
+  const [settingsTab, setSettingsTab] = useState<'GENERAL' | 'UPDATES'>('GENERAL');
   const [assistantConfigured, setAssistantConfigured] = useState<boolean | null>(null);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [updateFeedback, setUpdateFeedback] = useState<{
@@ -226,6 +228,37 @@ export const SettingsModal: React.FC<{ open: boolean; onClose: () => void }> = (
       size="lg"
     >
       <div className="max-h-[78vh] overflow-y-auto px-1 pb-16 pb-safe space-y-5">
+        {/* Settings Section Switcher: General vs Updates */}
+        <div className="grid grid-cols-2 gap-2 p-1 rounded-xl bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700">
+          <button
+            type="button"
+            onClick={() => setSettingsTab('GENERAL')}
+            className={`min-h-[38px] px-3 py-1.5 rounded-lg text-xs font-extrabold cursor-pointer transition-colors ${
+              settingsTab === 'GENERAL'
+                ? 'bg-[#0B3D2E] text-white'
+                : 'text-slate-600 dark:text-slate-300'
+            }`}
+          >
+            {isAr ? 'الإعدادات العامة والنسخ' : 'General & Backup'}
+          </button>
+          <button
+            type="button"
+            onClick={() => setSettingsTab('UPDATES')}
+            className={`min-h-[38px] px-3 py-1.5 rounded-lg text-xs font-extrabold inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors ${
+              settingsTab === 'UPDATES'
+                ? 'bg-[#0B3D2E] text-white'
+                : 'text-slate-600 dark:text-slate-300'
+            }`}
+          >
+            <RefreshCw className="w-3.5 h-3.5 text-[#C9A227]" />
+            <span>{isAr ? 'التحديثات' : 'Updates'}</span>
+          </button>
+        </div>
+
+        {settingsTab === 'UPDATES' ? (
+          <UpdatesPanel />
+        ) : (
+          <>
         {/* Business Profile (Used on Classic A4 Invoices & Reports) */}
         <div className="space-y-2.5">
           <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
@@ -675,6 +708,8 @@ export const SettingsModal: React.FC<{ open: boolean; onClose: () => void }> = (
             </div>
           )}
         </div>
+          </>
+        )}
       </div>
     </AppModal>
 

@@ -1,6 +1,7 @@
 {
   "appId": "com.waffi.plus",
   "appName": "وَفّي بلس - Waffi Plus",
+  "version": "1.0.0",
   "webDir": "dist",
   "bundledWebRuntime": false,
   "server": {

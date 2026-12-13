@@ -14,4 +14,15 @@ contextBridge.exposeInMainWorld('waffiDesktop', {
     ipcRenderer.on('waffi-sync-incoming', handler);
     return () => ipcRenderer.removeListener('waffi-sync-incoming', handler);
   },
+  updaterCheck: () => ipcRenderer.invoke('waffi-updater-check'),
+  updaterDownload: () => ipcRenderer.invoke('waffi-updater-download'),
+  updaterInstallAndRestart: () => ipcRenderer.invoke('waffi-updater-install'),
+  updaterSetAutoCheck: (enabled) => ipcRenderer.invoke('waffi-updater-set-auto', enabled),
+  savePreUpdateBackup: (fileName, content) =>
+    ipcRenderer.invoke('waffi-save-preupdate-backup', { fileName, content }),
+  onUpdaterEvent: (callback) => {
+    const handler = (_event, data) => callback(data);
+    ipcRenderer.on('waffi-updater-event', handler);
+    return () => ipcRenderer.removeListener('waffi-updater-event', handler);
+  },
 });

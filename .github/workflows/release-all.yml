@@ -14,17 +14,24 @@ jobs:
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          fetch-tags: true
 
       - name: Compute release version
         id: version
         run: |
+          BASE_VER="1.0.0"
           if [ -f src/version.ts ]; then
-            CURRENT=$(grep -oP '\d+\.\d+\.\d+' src/version.ts | head -1)
-          else
-            CURRENT="1.0.0"
+            BASE_VER=$(grep -oP '\d+\.\d+\.\d+' src/version.ts | head -1)
           fi
-          echo "Current: $CURRENT"
-          IFS='.' read -r MAJOR MINOR PATCH <<< "$CURRENT"
+          TAG_VER=$(git tag -l 'v*' --sort=-v:refname | head -1 | sed 's/^v//' | grep -oP '\d+\.\d+\.\d+' || true)
+          HIGHEST="$BASE_VER"
+          if [ -n "$TAG_VER" ] && [ "$(printf '%s\n%s\n' "$BASE_VER" "$TAG_VER" | sort -V | tail -n1)" = "$TAG_VER" ]; then
+            HIGHEST="$TAG_VER"
+          fi
+          echo "Highest known version: $HIGHEST"
+          IFS='.' read -r MAJOR MINOR PATCH <<< "$HIGHEST"
           PATCH=$((PATCH + 1))
           NEW_VERSION="$MAJOR.$MINOR.$PATCH"
           echo "new_version=$NEW_VERSION" >> "$GITHUB_OUTPUT"
@@ -42,6 +49,7 @@ jobs:
           NEW_VERSION="${{ needs.prepare.outputs.new_version }}"
           echo "export const APP_VERSION = \"$NEW_VERSION\";" > src/version.ts
           echo "export const APP_NAME = \"وفّي بلس\";" >> src/version.ts
+          node -e "const fs=require('fs'); for (const f of ['package.json','capacitor.config.json']) { if (fs.existsSync(f)) { const d=JSON.parse(fs.readFileSync(f,'utf8')); d.version='$NEW_VERSION'; fs.writeFileSync(f, JSON.stringify(d,null,2)+'\n'); } }"
 
       - name: Setup Node
         uses: actions/setup-node@v4
@@ -96,11 +104,21 @@ jobs:
             fi
           fi
           MANIFEST="android/app/src/main/AndroidManifest.xml"
-          if [ -f "$MANIFEST" ] && ! grep -q "android.permission.CAMERA" "$MANIFEST"; then
-            sed -i 's|<application|<uses-permission android:name="android.permission.CAMERA" />\n    <application|' "$MANIFEST"
+          if [ -f "$MANIFEST" ]; then
+            for PERM in "android.permission.CAMERA" "android.permission.REQUEST_INSTALL_PACKAGES" "android.permission.QUERY_ALL_PACKAGES"; do
+              if ! grep -q "$PERM" "$MANIFEST"; then
+                sed -i "s|<application|<uses-permission android:name=\"$PERM\" />\n    <application|" "$MANIFEST"
+              fi
+            done
+            if ! grep -q "usesCleartextTraffic" "$MANIFEST"; then
+              sed -i 's|<application |<application android:usesCleartextTraffic="true" |' "$MANIFEST"
+            fi
           fi
-          if [ -f "$MANIFEST" ] && ! grep -q "usesCleartextTraffic" "$MANIFEST"; then
-            sed -i 's|<application |<application android:usesCleartextTraffic="true" |' "$MANIFEST"
+          APP_GRADLE="android/app/build.gradle"
+          if [ -f "$APP_GRADLE" ]; then
+            NEW_VERSION="${{ needs.prepare.outputs.new_version }}"
+            sed -i "s/versionName \".*\"/versionName \"$NEW_VERSION\"/" "$APP_GRADLE"
+            sed -i "s/versionCode [0-9]*/versionCode ${{ github.run_number }}/" "$APP_GRADLE"
           fi
           if [ -f "google-services.json" ]; then
             cp google-services.json android/app/google-services.json
@@ -134,7 +152,7 @@ jobs:
           NEW_VERSION="${{ needs.prepare.outputs.new_version }}"
           echo "export const APP_VERSION = \"$NEW_VERSION\";" > src/version.ts
           echo "export const APP_NAME = \"وفّي بلس\";" >> src/version.ts
-          node -e "const fs=require('fs');const p=JSON.parse(fs.readFileSync('package.json','utf8'));p.version='$NEW_VERSION';fs.writeFileSync('package.json',JSON.stringify(p,null,2)+'\n');"
+          node -e "const fs=require('fs'); for (const f of ['package.json','capacitor.config.json']) { if (fs.existsSync(f)) { const d=JSON.parse(fs.readFileSync(f,'utf8')); d.version='$NEW_VERSION'; fs.writeFileSync(f, JSON.stringify(d,null,2)+'\n'); } }"
 
       - name: Setup Node
         uses: actions/setup-node@v4
@@ -156,13 +174,21 @@ jobs:
       - name: Build Windows 64-bit and 32-bit EXE
         run: npx electron-builder --win --x64 --ia32 --publish never
 
-      - name: Rename Windows executables
+      - name: Rename Windows executables and prepare latest.yml
         shell: pwsh
         run: |
           Get-ChildItem release
           Copy-Item "release/waffi-plus-x64.exe" "waffi-plus-64bit.exe" -Force
           Copy-Item "release/waffi-plus-ia32.exe" "waffi-plus-32bit.exe" -Force
-          Get-Item waffi-plus-64bit.exe, waffi-plus-32bit.exe | Select-Object Name, Length
+          if (Test-Path "release/waffi-plus-x64.exe.blockmap") { Copy-Item "release/waffi-plus-x64.exe.blockmap" "waffi-plus-64bit.exe.blockmap" -Force }
+          if (Test-Path "release/waffi-plus-ia32.exe.blockmap") { Copy-Item "release/waffi-plus-ia32.exe.blockmap" "waffi-plus-32bit.exe.blockmap" -Force }
+          if (Test-Path "release/latest.yml") {
+            $yml = Get-Content "release/latest.yml" -Raw
+            $yml = $yml -replace 'waffi-plus-x64\.exe', 'waffi-plus-64bit.exe'
+            $yml = $yml -replace 'waffi-plus-ia32\.exe', 'waffi-plus-32bit.exe'
+            Set-Content -Path "latest.yml" -Value $yml -Encoding UTF8 -NoNewline
+          }
+          Get-Item waffi-plus-64bit.exe, waffi-plus-32bit.exe, latest.yml | Select-Object Name, Length
 
       - name: Upload Windows artifacts
         uses: actions/upload-artifact@v4
@@ -171,6 +197,10 @@ jobs:
           path: |
             waffi-plus-64bit.exe
             waffi-plus-32bit.exe
+            waffi-plus-64bit.exe.blockmap
+            waffi-plus-32bit.exe.blockmap
+            latest.yml
+          if-no-files-found: ignore
 
   release:
     needs: [prepare, build-android, build-windows]
@@ -189,7 +219,7 @@ jobs:
           name: waffi-plus-windows
 
       - name: List Release Assets
-        run: ls -lh waffi-plus.apk waffi-plus-64bit.exe waffi-plus-32bit.exe
+        run: ls -lh waffi-plus.apk waffi-plus-64bit.exe waffi-plus-32bit.exe latest.yml
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
@@ -200,13 +230,17 @@ jobs:
             إصدار جديد من تطبيق وَفّي بلس (يعمل 100% بدون إنترنت)
             الإصدار: v${{ needs.prepare.outputs.new_version }}
             الملفات المرفقة:
-            - **waffi-plus.apk**: نسخة الأندرويد للجوال
-            - **waffi-plus-64bit.exe**: نسخة ويندوز 64 بت
+            - **waffi-plus.apk**: نسخة الأندرويد للجوال (تدعم التحديث الذاتي داخل التطبيق)
+            - **waffi-plus-64bit.exe**: نسخة ويندوز 64 بت (تدعم التحديث الذاتي عبر electron-updater)
             - **waffi-plus-32bit.exe**: نسخة ويندوز 32 بت (للأجهزة القديمة)
+            - **latest.yml**: بيان التحديث التلقائي لسطح المكتب
           files: |
             waffi-plus.apk
             waffi-plus-64bit.exe
             waffi-plus-32bit.exe
+            waffi-plus-64bit.exe.blockmap
+            waffi-plus-32bit.exe.blockmap
+            latest.yml
           draft: false
           prerelease: false
         env:

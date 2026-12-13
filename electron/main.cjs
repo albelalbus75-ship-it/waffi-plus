@@ -1,8 +1,15 @@
-const { app, BrowserWindow, ipcMain, Menu, session, shell } = require('electron');
+const { app, BrowserWindow, ipcMain, Menu, Notification, session, shell } = require('electron');
 const fs = require('fs');
 const http = require('http');
 const os = require('os');
 const path = require('path');
+
+let autoUpdater = null;
+try {
+  ({ autoUpdater } = require('electron-updater'));
+} catch (err) {
+  console.log('[Waffi Plus] electron-updater load warning:', err && err.message ? err.message : err);
+}
 
 // Disable hardware acceleration immediately before app becomes ready to prevent instant crashes on older GPUs
 app.disableHardwareAcceleration();
@@ -359,6 +366,166 @@ function createMainWindow() {
   }
 }
 
+function emitUpdaterEvent(payload) {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('waffi-updater-event', payload);
+  }
+}
+
+function getUpdaterConfigPath() {
+  return path.join(persistentUserData, 'updater-prefs.json');
+}
+
+function readAutoCheckEnabled() {
+  try {
+    const raw = fs.readFileSync(getUpdaterConfigPath(), 'utf8');
+    const parsed = JSON.parse(raw);
+    return parsed.autoCheck !== false;
+  } catch {
+    return true;
+  }
+}
+
+function writeAutoCheckEnabled(enabled) {
+  try {
+    fs.mkdirSync(persistentUserData, { recursive: true });
+    fs.writeFileSync(getUpdaterConfigPath(), JSON.stringify({ autoCheck: Boolean(enabled) }), 'utf8');
+  } catch {
+    // ignore pref write errors
+  }
+}
+
+function setupElectronAutoUpdater() {
+  if (!autoUpdater) return;
+  autoUpdater.autoDownload = false;
+  autoUpdater.autoInstallOnAppQuit = true;
+
+  autoUpdater.on('checking-for-update', () => {
+    emitUpdaterEvent({ type: 'checking' });
+  });
+
+  autoUpdater.on('update-available', (info) => {
+    const totalSizeBytes = Array.isArray(info.files)
+      ? info.files.reduce((sum, f) => sum + (Number(f.size) || 0), 0)
+      : 0;
+    emitUpdaterEvent({
+      type: 'available',
+      info: {
+        version: info.version,
+        releaseDate: info.releaseDate,
+        releaseNotes: typeof info.releaseNotes === 'string' ? info.releaseNotes : '',
+        totalSizeBytes,
+      },
+    });
+  });
+
+  autoUpdater.on('update-not-available', (info) => {
+    emitUpdaterEvent({
+      type: 'not-available',
+      info: { version: info?.version || app.getVersion() },
+    });
+  });
+
+  autoUpdater.on('download-progress', (progress) => {
+    emitUpdaterEvent({
+      type: 'progress',
+      percent: Math.round(Number(progress.percent) || 0),
+      transferred: Number(progress.transferred) || 0,
+      total: Number(progress.total) || 0,
+      bytesPerSecond: Number(progress.bytesPerSecond) || 0,
+    });
+  });
+
+  autoUpdater.on('update-downloaded', (info) => {
+    emitUpdaterEvent({
+      type: 'downloaded',
+      info: {
+        version: info?.version || '',
+      },
+    });
+    try {
+      if (Notification.isSupported()) {
+        const n = new Notification({
+          title: 'تحديث وَفّي بلس جاهز',
+          body: 'تم تحميل التحديث، اضغط لإعادة التشغيل',
+        });
+        n.on('click', () => {
+          autoUpdater.quitAndInstall(false, true);
+        });
+        n.show();
+      }
+    } catch {
+      // ignore desktop notification errors
+    }
+  });
+
+  autoUpdater.on('error', (err) => {
+    emitUpdaterEvent({
+      type: 'error',
+      message: err && err.message ? err.message : String(err),
+    });
+  });
+}
+
+setupElectronAutoUpdater();
+
+ipcMain.handle('waffi-updater-check', async () => {
+  if (!autoUpdater) {
+    return { ok: false, error: 'وحدة التحديث التلقائي غير متوفرة.' };
+  }
+  if (!app.isPackaged) {
+    return { ok: false, error: 'DEV_UNPACKAGED' };
+  }
+  try {
+    const result = await autoUpdater.checkForUpdates();
+    return { ok: true, version: result?.updateInfo?.version || app.getVersion() };
+  } catch (err) {
+    return { ok: false, error: err && err.message ? err.message : String(err) };
+  }
+});
+
+ipcMain.handle('waffi-updater-download', async () => {
+  if (!autoUpdater || !app.isPackaged) {
+    return { ok: false, error: 'التحميل التلقائي يعمل في النسخة المثبتة على ويندوز.' };
+  }
+  try {
+    await autoUpdater.downloadUpdate();
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, error: err && err.message ? err.message : String(err) };
+  }
+});
+
+ipcMain.handle('waffi-updater-install', async () => {
+  if (!autoUpdater) return { ok: false };
+  userRequestedClose = true;
+  setImmediate(() => {
+    autoUpdater.quitAndInstall(false, true);
+  });
+  return { ok: true };
+});
+
+ipcMain.handle('waffi-updater-set-auto', async (_event, enabled) => {
+  writeAutoCheckEnabled(enabled);
+  return { ok: true, autoCheck: Boolean(enabled) };
+});
+
+ipcMain.handle('waffi-save-preupdate-backup', async (_event, payload) => {
+  try {
+    const backupDir = path.join(persistentUserData, 'backup');
+    fs.mkdirSync(backupDir, { recursive: true });
+    const safeName = String(payload?.fileName || `pre-update-${Date.now()}.json`).replace(
+      /[^a-zA-Z0-9._-]/g,
+      '-'
+    );
+    const fullPath = path.join(backupDir, safeName);
+    fs.writeFileSync(fullPath, String(payload?.content || '{}'), 'utf8');
+    return { ok: true, path: fullPath, directory: backupDir };
+  } catch (err) {
+    return { ok: false, error: err && err.message ? err.message : String(err) };
+  }
+});
+
 app.on('before-quit', () => {
   userRequestedClose = true;
   if (syncServerState.server) {
@@ -390,6 +557,14 @@ app.whenReady().then(() => {
   });
 
   createMainWindow();
+
+  if (app.isPackaged && autoUpdater && readAutoCheckEnabled()) {
+    setTimeout(() => {
+      autoUpdater.checkForUpdatesAndNotify().catch((err) => {
+        console.log('[Waffi Plus] startup checkForUpdatesAndNotify error:', err?.message || err);
+      });
+    }, 3500);
+  }
 
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) {

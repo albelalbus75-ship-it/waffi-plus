@@ -1,6 +1,15 @@
 import { Capacitor } from '@capacitor/core';
-import { Directory, Filesystem } from '@capacitor/filesystem';
+import { Directory, Encoding, Filesystem } from '@capacitor/filesystem';
 import { FileOpener } from '@capacitor-community/file-opener';
+import { LocalLedgerDatabase } from '../../data/local/database';
+import {
+  buildFullLocalBackup,
+  FullLocalBackupPayload,
+  FullLocalBackupSummary,
+  importFullLocalBackup,
+  parseFullLocalBackup,
+} from '../backup/fullLocalBackup';
+import { getWaffiDesktopBridge } from '../sync/desktopSyncBridge';
 import { APP_VERSION } from '../../version';
 
 export const GITHUB_LATEST_RELEASE_API =
@@ -11,6 +20,7 @@ export const WAFFI_LATEST_APK_URL =
 
 const AUTO_UPDATE_ENABLED_KEY = 'waffi_auto_update_check_enabled';
 const LAST_AUTO_CHECK_DATE_KEY = 'waffi_last_auto_update_check_ymd';
+const PRE_UPDATE_BACKUP_STORAGE_KEY = 'waffi_plus_pre_update_backup_v1';
 
 export interface AppReleaseInfo {
   currentVersion: string;
@@ -19,6 +29,7 @@ export interface AppReleaseInfo {
   releaseName: string;
   releaseNotes: string;
   downloadUrl: string;
+  assetSizeBytes?: number;
   publishedAt?: string;
 }
 
@@ -31,6 +42,8 @@ export type UpdateCheckResult =
       status: 'up_to_date';
       currentVersion: string;
       latestVersion: string;
+      publishedAt?: string;
+      releaseNotes?: string;
       message: string;
     }
   | {
@@ -44,22 +57,23 @@ export type UpdateCheckResult =
 
 export interface InstallUpdateResult {
   success: boolean;
-  platform: 'android' | 'web';
+  platform: 'android' | 'electron' | 'web';
+  downloadedFilePath?: string;
   needsUnknownSourcesPermission?: boolean;
   message: string;
 }
 
-/**
- * Strips leading "v"/"V" and whitespace from a release tag (e.g. "v1.1.0" -> "1.1.0").
- */
+export interface PreUpdateBackupMeta {
+  createdAt: string;
+  fromVersion: string;
+  savedLocation: string;
+  summary: FullLocalBackupSummary;
+}
+
 export function normalizeVersionString(raw: string): string {
   return (raw || '').trim().replace(/^v/i, '').split('-')[0].trim();
 }
 
-/**
- * Compares two semantic version strings (a vs b).
- * Returns > 0 if a > b, < 0 if a < b, 0 if equal.
- */
 export function compareSemver(a: string, b: string): number {
   const pa = normalizeVersionString(a)
     .split('.')
@@ -80,7 +94,7 @@ export function compareSemver(a: string, b: string): number {
 export function getAutoUpdateCheckEnabled(): boolean {
   try {
     const raw = localStorage.getItem(AUTO_UPDATE_ENABLED_KEY);
-    if (raw === null) return true; // Enabled by default
+    if (raw === null) return true;
     return raw === 'true';
   } catch {
     return true;
@@ -92,6 +106,10 @@ export function setAutoUpdateCheckEnabled(enabled: boolean): void {
     localStorage.setItem(AUTO_UPDATE_ENABLED_KEY, String(enabled));
   } catch {
     // ignore storage errors
+  }
+  const bridge = getWaffiDesktopBridge();
+  if (bridge?.updaterSetAutoCheck) {
+    void bridge.updaterSetAutoCheck(enabled);
   }
 }
 
@@ -122,13 +140,111 @@ export function markDailyAutoUpdateCheckDone(): void {
 }
 
 /**
- * Checks GitHub Releases API for the latest version of Waffi and compares it with APP_VERSION.
+ * Automatic pre-update safety backup before downloading/installing any update.
+ * Never deletes live data; saves into localStorage + Electron userData/backup or Android Documents/waffi-plus/backup.
+ */
+export async function createPreUpdateSafetyBackup(
+  db: LocalLedgerDatabase
+): Promise<PreUpdateBackupMeta> {
+  const payload = buildFullLocalBackup(db);
+  const json = JSON.stringify(payload, null, 2);
+  const fileName = `waffi-plus-pre-update-v${APP_VERSION}-${getTodayYmd()}.json`;
+  let savedLocation = 'localStorage';
+
+  try {
+    localStorage.setItem(
+      PRE_UPDATE_BACKUP_STORAGE_KEY,
+      JSON.stringify({
+        createdAt: payload.exportedAt,
+        fromVersion: APP_VERSION,
+        payload,
+      })
+    );
+  } catch {
+    // ignore quota warning if localStorage is full; disk save still runs
+  }
+
+  const bridge = getWaffiDesktopBridge();
+  if (bridge?.savePreUpdateBackup) {
+    const res = await bridge.savePreUpdateBackup(fileName, json);
+    if (res.ok && res.path) {
+      savedLocation = res.path;
+    }
+  } else if (Capacitor.isNativePlatform()) {
+    try {
+      await Filesystem.writeFile({
+        path: `waffi-plus/backup/${fileName}`,
+        data: json,
+        directory: Directory.Documents,
+        encoding: Encoding.UTF8,
+        recursive: true,
+      });
+      savedLocation = `Documents/waffi-plus/backup/${fileName}`;
+    } catch {
+      try {
+        await Filesystem.writeFile({
+          path: `backup/${fileName}`,
+          data: json,
+          directory: Directory.Cache,
+          encoding: Encoding.UTF8,
+          recursive: true,
+        });
+        savedLocation = `Cache/backup/${fileName}`;
+      } catch {
+        // localStorage snapshot already saved
+      }
+    }
+  }
+
+  return {
+    createdAt: payload.exportedAt,
+    fromVersion: APP_VERSION,
+    savedLocation,
+    summary: payload.summary,
+  };
+}
+
+export function getPreUpdateBackupMeta(): PreUpdateBackupMeta | null {
+  try {
+    const raw = localStorage.getItem(PRE_UPDATE_BACKUP_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as {
+      createdAt?: string;
+      fromVersion?: string;
+      payload?: FullLocalBackupPayload;
+    };
+    if (!parsed.payload || !parsed.payload.summary) return null;
+    return {
+      createdAt: parsed.createdAt || parsed.payload.exportedAt,
+      fromVersion: parsed.fromVersion || parsed.payload.appVersion || APP_VERSION,
+      savedLocation: 'localStorage + backup',
+      summary: parsed.payload.summary,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function restorePreUpdateSafetyBackup(
+  db: LocalLedgerDatabase
+): FullLocalBackupSummary {
+  const raw = localStorage.getItem(PRE_UPDATE_BACKUP_STORAGE_KEY);
+  if (!raw) {
+    throw new Error('لا توجد نسخة احتياطية مسجلة لما قبل التحديث.');
+  }
+  const parsed = JSON.parse(raw) as { payload?: unknown };
+  const validPayload = parseFullLocalBackup(JSON.stringify(parsed.payload));
+  return importFullLocalBackup(validPayload, db);
+}
+
+/**
+ * Checks GitHub Releases API for the latest release of waffi-plus and selects the platform asset.
  */
 export async function checkForAppUpdate(): Promise<UpdateCheckResult> {
   if (typeof navigator !== 'undefined' && navigator.onLine === false) {
     return {
       status: 'offline',
-      message: 'فشل الاتصال، تحقق من اتصالك بالإنترنت وحاول مجدداً',
+      message: 'تحقق من اتصالك بالإنترنت للمتابعة.',
     };
   }
 
@@ -152,14 +268,14 @@ export async function checkForAppUpdate(): Promise<UpdateCheckResult> {
         status: 'up_to_date',
         currentVersion: APP_VERSION,
         latestVersion: APP_VERSION,
-        message: 'أنت تستخدم أحدث إصدار من تطبيق وفّي',
+        message: 'أنت على أحدث نسخة ✅',
       };
     }
 
     if (!response.ok) {
       return {
         status: 'error',
-        message: 'فشل الاتصال، تحقق من اتصالك بالإنترنت وحاول مجدداً',
+        message: 'تحقق من اتصالك بالإنترنت وحاول مجدداً.',
       };
     }
 
@@ -168,30 +284,49 @@ export async function checkForAppUpdate(): Promise<UpdateCheckResult> {
       name?: string;
       body?: string;
       published_at?: string;
-      assets?: Array<{ name?: string; browser_download_url?: string }>;
+      assets?: Array<{ name?: string; size?: number; browser_download_url?: string }>;
     };
 
     const rawTag = (data.tag_name || data.name || APP_VERSION).trim();
     const latestVersion = normalizeVersionString(rawTag) || APP_VERSION;
 
-    if (compareSemver(latestVersion, APP_VERSION) > 0) {
-      const apkAsset = data.assets?.find(
-        (asset) =>
-          typeof asset.name === 'string' &&
-          (asset.name.toLowerCase().endsWith('.apk') || asset.name.toLowerCase().includes('waffi-release.apk')) &&
-          typeof asset.browser_download_url === 'string'
-      );
+    const desktopBridge = getWaffiDesktopBridge();
+    const isDesktop = Boolean(desktopBridge?.isElectron);
+    const desktopArch = desktopBridge?.arch === 'ia32' ? '32bit' : '64bit';
 
+    const preferredAsset = isDesktop
+      ? data.assets?.find(
+          (a) =>
+            typeof a.name === 'string' &&
+            a.name.toLowerCase().includes(desktopArch) &&
+            a.name.toLowerCase().endsWith('.exe')
+        ) ||
+        data.assets?.find(
+          (a) => typeof a.name === 'string' && a.name.toLowerCase().endsWith('.exe')
+        )
+      : data.assets?.find(
+          (a) =>
+            typeof a.name === 'string' &&
+            (a.name.toLowerCase() === 'waffi-plus.apk' ||
+              a.name.toLowerCase().endsWith('.apk')) &&
+            typeof a.browser_download_url === 'string'
+        );
+
+    if (compareSemver(latestVersion, APP_VERSION) > 0) {
       return {
         status: 'update_available',
         release: {
           currentVersion: APP_VERSION,
           latestVersion,
-          tagName: rawTag.startsWith('v') || rawTag.startsWith('V') ? rawTag : `v${latestVersion}`,
+          tagName:
+            rawTag.startsWith('v') || rawTag.startsWith('V')
+              ? rawTag
+              : `v${latestVersion}`,
           releaseName: data.name || `v${latestVersion}`,
           releaseNotes:
-            data.body?.trim() || 'تحسينات في الأداء وإصلاحات عامة لتطبيق وفّي.',
-          downloadUrl: apkAsset?.browser_download_url || WAFFI_LATEST_APK_URL,
+            data.body?.trim() || 'تحسينات في الأداء وإصلاحات عامة لتطبيق وَفّي بلس.',
+          downloadUrl: preferredAsset?.browser_download_url || WAFFI_LATEST_APK_URL,
+          assetSizeBytes: preferredAsset?.size,
           publishedAt: data.published_at,
         },
       };
@@ -201,35 +336,57 @@ export async function checkForAppUpdate(): Promise<UpdateCheckResult> {
       status: 'up_to_date',
       currentVersion: APP_VERSION,
       latestVersion,
-      message: 'أنت تستخدم أحدث إصدار من تطبيق وفّي',
+      publishedAt: data.published_at,
+      releaseNotes: data.body?.trim(),
+      message: 'أنت على أحدث نسخة ✅',
     };
   } catch {
     return {
       status: 'offline',
-      message: 'فشل الاتصال، تحقق من اتصالك بالإنترنت وحاول مجدداً',
+      message: 'تحقق من اتصالك بالإنترنت وحاول مجدداً.',
+    };
+  }
+}
+
+export async function openDownloadedApkInstaller(
+  filePath: string
+): Promise<InstallUpdateResult> {
+  try {
+    await FileOpener.open({
+      filePath,
+      contentType: 'application/vnd.android.package-archive',
+      openWithDefault: true,
+    });
+    return {
+      success: true,
+      platform: 'android',
+      downloadedFilePath: filePath,
+      message: 'تم فتح حزمة التحديث لتثبيتها فوق النسخة الحالية بدون حذف البيانات.',
+    };
+  } catch (openErr) {
+    const errMsg =
+      openErr instanceof Error ? openErr.message.toLowerCase() : String(openErr).toLowerCase();
+    const isPermission =
+      errMsg.includes('permission') ||
+      errMsg.includes('unknown') ||
+      errMsg.includes('install') ||
+      errMsg.includes('denied');
+
+    return {
+      success: false,
+      platform: 'android',
+      downloadedFilePath: filePath,
+      needsUnknownSourcesPermission: true,
+      message: isPermission
+        ? 'يرجى تفعيل إذن «تثبيت التطبيقات غير المعروفة» لتطبيق وَفّي بلس من إعدادات أندرويد ثم اضغط «إعادة التشغيل والتثبيت».'
+        : 'تعذر فتح المثبت تلقائياً. تأكد من منح إذن التثبيت ثم حاول مجدداً.',
     };
   }
 }
 
 /**
- * Safely opens a URL in a new tab without using window.open (iframe-safe).
- */
-export function openExternalDownloadInNewTab(url: string): void {
-  const a = document.createElement('a');
-  a.href = url;
-  a.target = '_blank';
-  a.rel = 'noopener noreferrer';
-  document.body.appendChild(a);
-  a.click();
-  document.body.removeChild(a);
-}
-
-/**
- * Downloads the latest APK with live progress updates and launches installation:
- * - Android (Capacitor): downloads APK to Cache via Filesystem.downloadFile with progress events,
- *   then opens it via FileOpener with APK MIME type (prompting for unknown-sources permission if needed).
- * - Web: shows progress feedback and opens the direct APK download link in a new tab.
- * Never touches or deletes any user data.
+ * In-app APK download with real progress reporting -> saves to Documents/Cache -> opens Android PackageInstaller via FileProvider.
+ * Never opens external browser for native Android or Electron!
  */
 export async function downloadAndInstallAppUpdate(
   downloadUrl: string,
@@ -241,99 +398,90 @@ export async function downloadAndInstallAppUpdate(
     return {
       success: false,
       platform: Capacitor.isNativePlatform() ? 'android' : 'web',
-      message: 'لا يوجد اتصال، تحقق من الإنترنت وحاول مجدداً',
+      message: 'تحقق من اتصالك بالإنترنت وحاول مجدداً.',
     };
   }
 
-  // Native Android (Capacitor) flow: Download APK with progress + open with FileOpener
   if (Capacitor.isNativePlatform() && Capacitor.getPlatform() === 'android') {
     let progressHandle: { remove: () => Promise<void> } | null = null;
     try {
-      onProgress(5);
+      onProgress(2);
       progressHandle = await Filesystem.addListener('progress', (status) => {
         if (status.contentLength && status.contentLength > 0) {
-          const pct = Math.min(99, Math.max(1, Math.round((status.bytes / status.contentLength) * 100)));
+          const pct = Math.min(
+            99,
+            Math.max(1, Math.round((status.bytes / status.contentLength) * 100))
+          );
           onProgress(pct);
         }
       });
 
-      const fileName = 'waffi-release.apk';
-      const downloadRes = await Filesystem.downloadFile({
-        url: targetUrl,
-        path: fileName,
-        directory: Directory.Cache,
-        progress: true,
-      });
+      const fileName = 'waffi-plus.apk';
+      let resolvedPath: string | undefined;
 
-      onProgress(100);
-
-      let filePath = downloadRes.path;
-      if (!filePath) {
-        const uriRes = await Filesystem.getUri({
+      // Try Downloads/Documents first, then fallback to Cache (covered by FileOpenerProvider)
+      try {
+        const dlRes = await Filesystem.downloadFile({
+          url: targetUrl,
+          path: `Download/${fileName}`,
+          directory: Directory.ExternalStorage,
+          progress: true,
+        });
+        resolvedPath = dlRes.path;
+        if (!resolvedPath) {
+          const uriRes = await Filesystem.getUri({
+            path: `Download/${fileName}`,
+            directory: Directory.ExternalStorage,
+          });
+          resolvedPath = uriRes.uri;
+        }
+      } catch {
+        const cacheRes = await Filesystem.downloadFile({
+          url: targetUrl,
           path: fileName,
           directory: Directory.Cache,
+          progress: true,
         });
-        filePath = uriRes.uri;
+        resolvedPath = cacheRes.path;
+        if (!resolvedPath) {
+          const uriRes = await Filesystem.getUri({
+            path: fileName,
+            directory: Directory.Cache,
+          });
+          resolvedPath = uriRes.uri;
+        }
       }
 
-      try {
-        await FileOpener.open({
-          filePath,
-          contentType: 'application/vnd.android.package-archive',
-          openWithDefault: true,
-        });
-        return {
-          success: true,
-          platform: 'android',
-          message: 'اكتمل التحميل، تم فتح ملف التحديث للتثبيت.',
-        };
-      } catch (openErr) {
-        const errMsg = openErr instanceof Error ? openErr.message.toLowerCase() : String(openErr).toLowerCase();
-        const isPermission =
-          errMsg.includes('permission') ||
-          errMsg.includes('unknown') ||
-          errMsg.includes('install') ||
-          errMsg.includes('denied');
-
-        return {
-          success: false,
-          platform: 'android',
-          needsUnknownSourcesPermission: true,
-          message: isPermission
-            ? 'يرجى السماح بإذن «تثبيت التطبيقات من مصادر غير معروفة» لتطبيق وفّي من إعدادات الجهاز ثم اضغط «تحديث الآن» مرة أخرى.'
-            : 'تم تحميل ملف التحديث، يرجى السماح بإذن التثبيت من مصادر غير معروفة أو فتح الرابط مباشرة من المتصفح.',
-        };
+      onProgress(100);
+      if (!resolvedPath) {
+        throw new Error('تعذر تحديد مسار ملف التحديث المحمّل.');
       }
-    } catch {
-      // Fallback to browser download if native download fails (e.g. network redirect)
-      openExternalDownloadInNewTab(targetUrl);
+
+      return await openDownloadedApkInstaller(resolvedPath);
+    } catch (err) {
       return {
-        success: true,
+        success: false,
         platform: 'android',
-        message: 'تم فتح رابط تحميل التحديث في المتصفح لإكمال التثبيت.',
+        message:
+          err instanceof Error
+            ? `فشل تحميل التحديث (${err.message}). بياناتك لم تتأثر.`
+            : 'فشل تحميل التحديث. تحقق من اتصالك وحاول مجدداً.',
       };
     } finally {
       if (progressHandle) {
         try {
           await progressHandle.remove();
         } catch {
-          // ignore listener cleanup errors
+          // ignore cleanup
         }
       }
     }
   }
 
-  // Web Browser flow: animate brief preparation progress and open direct APK download in a new tab
-  onProgress(20);
-  await new Promise((r) => window.setTimeout(r, 180));
-  onProgress(65);
-  await new Promise((r) => window.setTimeout(r, 180));
-  onProgress(100);
-  openExternalDownloadInNewTab(targetUrl);
-
   return {
-    success: true,
+    success: false,
     platform: 'web',
-    message: 'تم فتح رابط تحميل التحديث في تبويب جديد.',
+    message:
+      'التحديث التلقائي المباشر داخل التطبيق متاح في نسخة سطح المكتب (ويندوز) ونسخة الأندرويد (APK).',
   };
 }
