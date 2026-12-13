@@ -34,13 +34,40 @@ import {
   DesktopSyncStatus,
   getWaffiDesktopBridge,
 } from '../../core/sync/desktopSyncBridge';
-import { formatDateTimeDisplay } from '../../core/formatting/formatters';
+import { formatDateTimeDisplay, normalizeArabicDigits } from '../../core/formatting/formatters';
 import { AppButton, AppCard, AppModal } from '../../core/designsystem/components';
 import { BarcodeScannerModal } from '../inventory/BarcodeScannerModal';
 import { useErpData } from '../../data/local/erpStore';
 import { useLedger } from '../../state/LedgerContext';
 
 const PAIRED_DESKTOP_STORAGE_KEY = 'waffi_plus_paired_desktop_v1';
+const DEVICE_ID_STORAGE_KEY = 'waffi_plus_sync_device_id_v1';
+
+function encodeHeader(v: string): string {
+  try {
+    return btoa(unescape(encodeURIComponent(v || '')));
+  } catch {
+    return 'waffi-mobile';
+  }
+}
+
+function getOrCreateAsciiDeviceId(): string {
+  try {
+    const existing = window.localStorage.getItem(DEVICE_ID_STORAGE_KEY);
+    if (existing && /^[a-zA-Z0-9_-]+$/.test(existing)) {
+      return existing;
+    }
+    const created = `waffi_mob_${Date.now().toString(36)}`;
+    window.localStorage.setItem(DEVICE_ID_STORAGE_KEY, created);
+    return created;
+  } catch {
+    return 'waffi_mob_default';
+  }
+}
+
+function sanitizePairCode(raw: string): string {
+  return normalizeArabicDigits(raw || '').replace(/[^0-9]/g, '');
+}
 
 interface PairedDesktopInfo {
   url: string;
@@ -264,9 +291,22 @@ export const DeviceSyncScreen: React.FC = () => {
     showToast(isAr ? 'تم مسح العنوان، أدخل رمز الاقتران واضغط فحص الاتصال' : 'Scanned URL', 'info');
   };
 
+  const buildSafeSyncHeaders = (pin: string, includeContentType = false): Record<string, string> => {
+    const cleanPin = sanitizePairCode(pin);
+    const deviceLabel = snapshot.app_settings.businessName?.trim() || getOrCreateAsciiDeviceId();
+    const headers: Record<string, string> = {
+      'X-Pair-Code': cleanPin,
+      'X-Device-Id': encodeHeader(deviceLabel),
+    };
+    if (includeContentType) {
+      headers['Content-Type'] = 'application/json';
+    }
+    return headers;
+  };
+
   const handleCheckPair = async (overrideUrl?: string, overridePin?: string) => {
     const baseUrl = normalizeHostUrl(overrideUrl ?? clientUrl);
-    const pin = (overridePin ?? clientPin).trim();
+    const pin = sanitizePairCode(overridePin ?? clientPin);
     if (!baseUrl || !pin) {
       showToast(
         isAr ? 'أدخل عنوان الكمبيوتر ورمز الاقتران (6 أرقام)' : 'Enter host URL and PIN',
@@ -279,10 +319,7 @@ export const DeviceSyncScreen: React.FC = () => {
     try {
       const resp = await fetch(`${baseUrl}/api/pair`, {
         method: 'GET',
-        headers: {
-          'X-Waffi-Pin': pin,
-          'X-Waffi-Device': snapshot.app_settings.businessName || 'Android App',
-        },
+        headers: buildSafeSyncHeaders(pin, false),
       });
       const data = (await resp.json()) as {
         ok?: boolean;
@@ -291,8 +328,19 @@ export const DeviceSyncScreen: React.FC = () => {
         summary?: FullLocalBackupSummary | null;
         exportedAt?: string | null;
       };
+      if (resp.status === 401) {
+        setPairedInfo(null);
+        showToast(
+          isAr ? 'رمز الاقتران غير صحيح، تحقق من الرمز الظاهر على شاشة الكمبيوتر' : 'Invalid PIN',
+          'error'
+        );
+        return;
+      }
       if (!resp.ok || !data.ok) {
-        throw new Error(data.error || 'فشل الاقتران بالكمبيوتر');
+        console.log('[Waffi Sync Pair Non-OK]', resp.status, data);
+        setPairedInfo(null);
+        showToast('تعذر الاتصال، تأكد أن الجوال والكمبيوتر على نفس الواي فاي', 'error');
+        return;
       }
       setClientUrl(baseUrl);
       setClientPin(pin);
@@ -309,13 +357,9 @@ export const DeviceSyncScreen: React.FC = () => {
         'success'
       );
     } catch (err) {
+      console.log('[Waffi Sync Pair Error]', err);
       setPairedInfo(null);
-      showToast(
-        err instanceof Error
-          ? `${err.message} — تأكد أن الجوال والكمبيوتر على نفس شبكة الواي فاي وأن خادم المزامنة يعمل.`
-          : 'تعذر الاتصال بالكمبيوتر على الشبكة المحلية',
-        'error'
-      );
+      showToast('تعذر الاتصال، تأكد أن الجوال والكمبيوتر على نفس الواي فاي', 'error');
     } finally {
       setClientBusy(false);
     }
@@ -323,7 +367,7 @@ export const DeviceSyncScreen: React.FC = () => {
 
   const handleSmartTwoWaySync = async () => {
     const baseUrl = normalizeHostUrl(clientUrl);
-    const pin = clientPin.trim();
+    const pin = sanitizePairCode(clientPin);
     if (!baseUrl || !pin) {
       showToast(isAr ? 'أتمّ الاقتران أولاً' : 'Pair first', 'error');
       return;
@@ -334,10 +378,7 @@ export const DeviceSyncScreen: React.FC = () => {
       // 1. Pull desktop snapshot
       const pullResp = await fetch(`${baseUrl}/api/pull`, {
         method: 'GET',
-        headers: {
-          'X-Waffi-Pin': pin,
-          'X-Waffi-Device': snapshot.app_settings.businessName || 'Android App',
-        },
+        headers: buildSafeSyncHeaders(pin, false),
       });
       const pullData = (await pullResp.json()) as {
         ok?: boolean;
@@ -345,26 +386,35 @@ export const DeviceSyncScreen: React.FC = () => {
         payload?: FullLocalBackupPayload;
       };
       if (!pullResp.ok || !pullData.ok || !pullData.payload) {
-        throw new Error(pullData.error || 'تعذر سحب البيانات من الكمبيوتر');
+        console.log('[Waffi Sync Pull Non-OK]', pullResp.status, pullData);
+        showToast(
+          pullResp.status === 401
+            ? 'رمز الاقتران غير صحيح، تحقق من الرمز وحاول مجدداً'
+            : 'تعذر الاتصال، تأكد أن الجوال والكمبيوتر على نفس الواي فاي',
+          'error'
+        );
+        return;
       }
 
       // 2. Smart merge locally without deleting existing mobile records
       const mergeRes = mergeFullLocalBackup(pullData.payload, db);
 
-      // 3. Build unified snapshot and push back to Desktop
+      // 3. Build unified snapshot and push back to Desktop (Arabic names sent strictly inside JSON body)
       const unifiedPayload = buildFullLocalBackup(db);
       const pushResp = await fetch(`${baseUrl}/api/push`, {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'X-Waffi-Pin': pin,
-          'X-Waffi-Device': snapshot.app_settings.businessName || 'Android App',
-        },
-        body: JSON.stringify({ payload: unifiedPayload, mode: 'MERGE' }),
+        headers: buildSafeSyncHeaders(pin, true),
+        body: JSON.stringify({
+          payload: unifiedPayload,
+          mode: 'MERGE',
+          deviceName: snapshot.app_settings.businessName || 'جوال أندرويد',
+        }),
       });
       const pushData = (await pushResp.json()) as { ok?: boolean; error?: string };
       if (!pushResp.ok || !pushData.ok) {
-        throw new Error(pushData.error || 'تعذر إرسال البيانات المدمجة للكمبيوتر');
+        console.log('[Waffi Sync Push Non-OK]', pushResp.status, pushData);
+        showToast('تعذر الاتصال، تأكد أن الجوال والكمبيوتر على نفس الواي فاي', 'error');
+        return;
       }
 
       const nowIso = new Date().toISOString();
@@ -377,10 +427,8 @@ export const DeviceSyncScreen: React.FC = () => {
         'success'
       );
     } catch (err) {
-      showToast(
-        err instanceof Error ? err.message : 'فشلت المزامنة الثنائية',
-        'error'
-      );
+      console.log('[Waffi Sync Two-Way Error]', err);
+      showToast('تعذر الاتصال، تأكد أن الجوال والكمبيوتر على نفس الواي فاي', 'error');
     } finally {
       setClientBusy(false);
     }
@@ -388,17 +436,14 @@ export const DeviceSyncScreen: React.FC = () => {
 
   const handlePullFromDesktop = async (mode: 'MERGE' | 'REPLACE') => {
     const baseUrl = normalizeHostUrl(clientUrl);
-    const pin = clientPin.trim();
+    const pin = sanitizePairCode(clientPin);
     if (!baseUrl || !pin) return;
 
     setClientBusy(true);
     try {
       const resp = await fetch(`${baseUrl}/api/pull`, {
         method: 'GET',
-        headers: {
-          'X-Waffi-Pin': pin,
-          'X-Waffi-Device': snapshot.app_settings.businessName || 'Android App',
-        },
+        headers: buildSafeSyncHeaders(pin, false),
       });
       const data = (await resp.json()) as {
         ok?: boolean;
@@ -406,7 +451,14 @@ export const DeviceSyncScreen: React.FC = () => {
         payload?: FullLocalBackupPayload;
       };
       if (!resp.ok || !data.ok || !data.payload) {
-        throw new Error(data.error || 'تعذر السحب من الكمبيوتر');
+        console.log('[Waffi Sync Pull Non-OK]', resp.status, data);
+        showToast(
+          resp.status === 401
+            ? 'رمز الاقتران غير صحيح، تحقق من الرمز'
+            : 'تعذر الاتصال، تأكد أن الجوال والكمبيوتر على نفس الواي فاي',
+          'error'
+        );
+        return;
       }
 
       if (mode === 'REPLACE') {
@@ -430,7 +482,8 @@ export const DeviceSyncScreen: React.FC = () => {
       setLastSyncedAt(nowIso);
       savePairedStorage(baseUrl, pin, pairedInfo?.deviceName || 'Desktop', nowIso);
     } catch (err) {
-      showToast(err instanceof Error ? err.message : 'فشل سحب البيانات', 'error');
+      console.log('[Waffi Sync Pull Error]', err);
+      showToast('تعذر الاتصال، تأكد أن الجوال والكمبيوتر على نفس الواي فاي', 'error');
     } finally {
       setClientBusy(false);
     }
@@ -438,7 +491,7 @@ export const DeviceSyncScreen: React.FC = () => {
 
   const handlePushToDesktop = async (mode: 'MERGE' | 'REPLACE') => {
     const baseUrl = normalizeHostUrl(clientUrl);
-    const pin = clientPin.trim();
+    const pin = sanitizePairCode(clientPin);
     if (!baseUrl || !pin) return;
 
     setClientBusy(true);
@@ -446,16 +499,23 @@ export const DeviceSyncScreen: React.FC = () => {
       const payload = buildFullLocalBackup(db);
       const resp = await fetch(`${baseUrl}/api/push`, {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'X-Waffi-Pin': pin,
-          'X-Waffi-Device': snapshot.app_settings.businessName || 'Android App',
-        },
-        body: JSON.stringify({ payload, mode }),
+        headers: buildSafeSyncHeaders(pin, true),
+        body: JSON.stringify({
+          payload,
+          mode,
+          deviceName: snapshot.app_settings.businessName || 'جوال أندرويد',
+        }),
       });
       const data = (await resp.json()) as { ok?: boolean; error?: string };
       if (!resp.ok || !data.ok) {
-        throw new Error(data.error || 'تعذر إرسال البيانات إلى الكمبيوتر');
+        console.log('[Waffi Sync Push Non-OK]', resp.status, data);
+        showToast(
+          resp.status === 401
+            ? 'رمز الاقتران غير صحيح، تحقق من الرمز'
+            : 'تعذر الاتصال، تأكد أن الجوال والكمبيوتر على نفس الواي فاي',
+          'error'
+        );
+        return;
       }
       const nowIso = new Date().toISOString();
       setLastSyncedAt(nowIso);
@@ -467,7 +527,8 @@ export const DeviceSyncScreen: React.FC = () => {
         'success'
       );
     } catch (err) {
-      showToast(err instanceof Error ? err.message : 'فشل الإرسال إلى الكمبيوتر', 'error');
+      console.log('[Waffi Sync Push Error]', err);
+      showToast('تعذر الاتصال، تأكد أن الجوال والكمبيوتر على نفس الواي فاي', 'error');
     } finally {
       setClientBusy(false);
     }

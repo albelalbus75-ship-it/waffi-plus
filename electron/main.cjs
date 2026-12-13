@@ -64,12 +64,22 @@ function getSyncStatusSnapshot() {
   };
 }
 
+function decodeSafeHeader(val) {
+  if (!val || typeof val !== 'string') return '';
+  try {
+    const bin = Buffer.from(val, 'base64').toString('binary');
+    return decodeURIComponent(escape(bin));
+  } catch {
+    return val;
+  }
+}
+
 function writeJsonResponse(res, statusCode, body) {
   res.writeHead(statusCode, {
     'Content-Type': 'application/json; charset=utf-8',
     'Access-Control-Allow-Origin': '*',
     'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
-    'Access-Control-Allow-Headers': 'Content-Type, X-Waffi-Pin, X-Waffi-Device',
+    'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Device-Id, X-Pair-Code',
   });
   res.end(JSON.stringify(body));
 }
@@ -88,15 +98,16 @@ function startLanSyncServer(initialPayload) {
         res.writeHead(204, {
           'Access-Control-Allow-Origin': '*',
           'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
-          'Access-Control-Allow-Headers': 'Content-Type, X-Waffi-Pin, X-Waffi-Device',
+          'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Device-Id, X-Pair-Code',
         });
         res.end();
         return;
       }
 
       const urlPath = (req.url || '/').split('?')[0];
-      const reqPin = String(req.headers['x-waffi-pin'] || '').trim();
-      const clientDevice = String(req.headers['x-waffi-device'] || 'Android Device');
+      const reqPin = String(req.headers['x-pair-code'] || req.headers['x-waffi-pin'] || '').trim();
+      const rawDeviceHeader = String(req.headers['x-device-id'] || '').trim();
+      const clientDevice = decodeSafeHeader(rawDeviceHeader) || 'Android Device';
 
       if (req.method === 'GET' && urlPath === '/api/ping') {
         writeJsonResponse(res, 200, {
@@ -156,6 +167,10 @@ function startLanSyncServer(initialPayload) {
           try {
             const parsed = JSON.parse(Buffer.concat(chunks).toString('utf8'));
             const incomingPayload = parsed?.payload;
+            const bodyDeviceName =
+              typeof parsed?.deviceName === 'string' && parsed.deviceName.trim()
+                ? parsed.deviceName.trim()
+                : clientDevice;
             const mode = parsed?.mode === 'REPLACE' ? 'REPLACE' : 'MERGE';
             if (
               !incomingPayload ||
@@ -169,7 +184,7 @@ function startLanSyncServer(initialPayload) {
               id: `log_${Date.now()}`,
               time: new Date().toISOString(),
               direction: mode === 'MERGE' ? 'MERGE_FROM_MOBILE' : 'PUSH_FROM_MOBILE',
-              deviceName: clientDevice,
+              deviceName: bodyDeviceName,
               summary: incomingPayload.summary,
             };
             syncServerState.syncLog.unshift(logEntry);
@@ -177,7 +192,7 @@ function startLanSyncServer(initialPayload) {
               mainWindow.webContents.send('waffi-sync-incoming', {
                 payload: incomingPayload,
                 mode,
-                deviceName: clientDevice,
+                deviceName: bodyDeviceName,
                 receivedAt: logEntry.time,
               });
             }
