@@ -16,6 +16,7 @@ import {
   calculateCurrencySummaries,
 } from '../../domain/calculator/ledgerCalculator';
 import { convertSpokenArabicNumbersToDigits } from './arabicSpeechHelper';
+import { tryHandleErpAssistantQuery } from './waffiErpAssistant';
 import {
   AssistantChatResponse,
   AssistantTransactionRef,
@@ -29,7 +30,15 @@ const CLARIFY_AMOUNT_AND_PERSON_MESSAGE = 'كم المبلغ بالضبط؟ وم
 export interface LocalEngineResult {
   handled: boolean;
   response?: AssistantChatResponse;
-  reason?: 'statement' | 'voucher' | 'totals' | 'correction' | 'debt' | 'payment' | 'clarify';
+  reason?:
+    | 'statement'
+    | 'voucher'
+    | 'totals'
+    | 'correction'
+    | 'debt'
+    | 'payment'
+    | 'erp'
+    | 'clarify';
 }
 
 function normalizeTextForMatching(input: string): string {
@@ -144,7 +153,7 @@ function buildConfirmationText(params: {
     `الشخص: ${params.accountName}`,
     `النوع: ${typeLabel}`,
     `المبلغ: ${formattedAmt} ${currAr}`,
-    `هل أسجل؟ نعم / لا`,
+    `هل أأكد؟ نعم / لا`,
   ].join('\n');
 }
 
@@ -442,6 +451,28 @@ export function tryHandleMessageLocally(params: {
   const defaultCurrency = snapshot.app_settings.defaultCurrency;
   const correction = analyzeCorrection(normalizedMessage);
   const mentionedAccount = findAccountInMessage(normalizedMessage, snapshot.accounts);
+
+  // ===========================================================================
+  // 0. FULL ERP STORE & ACCOUNTING QUERIES (Inventory, Sales, Pricing, Currencies, Store Customers)
+  // Runs cleanly 100% offline directly from erpStore + LedgerDatabase
+  // ===========================================================================
+  const erpResult = tryHandleErpAssistantQuery({
+    rawMessage,
+    normalizedMessage,
+    snapshot,
+  });
+  if (erpResult.handled && erpResult.reply) {
+    return {
+      handled: true,
+      reason: 'erp',
+      response: {
+        reply: erpResult.reply,
+        proposedAction: null,
+        proposedErpAction: erpResult.proposedErpAction ?? null,
+        uiAction: null,
+      },
+    };
+  }
 
   // ===========================================================================
   // 1. TOTAL DEBTS / PORTFOLIO SUMMARY ("كم مجموع ديوني؟", "كم لي وكم علي")

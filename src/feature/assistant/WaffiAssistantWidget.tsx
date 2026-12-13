@@ -34,14 +34,22 @@ import {
   normalizeArabicName,
   sendWaffiAssistantMessage,
 } from '../../core/assistant/waffiAssistantService';
+import {
+  ProposedErpAction,
+  executeErpAssistantAction,
+  transcribeAudioWithGemini,
+} from '../../core/assistant/waffiErpAssistant';
 import { tryHandleMessageLocally } from '../../core/assistant/localAccountantEngine';
 import {
   BrowserSpeechRecognition,
+  blobToBase64,
   convertSpokenArabicNumbersToDigits,
   getSpeechRecognitionConstructor,
+  isMediaRecorderSupported,
   isSpeechRecognitionSupported,
   isSpeechSynthesisSupported,
   pickBestArabicVoice,
+  pickSupportedAudioMimeType,
   prepareTextForArabicSpeech,
 } from '../../core/assistant/arabicSpeechHelper';
 import { CURRENCY_CONFIGS, formatMinorAmount } from '../../core/formatting/formatters';
@@ -55,10 +63,10 @@ import {
 import { useLedger } from '../../state/LedgerContext';
 
 const QUICK_PROMPTS = [
-  'كم مجموع ديوني؟',
-  'عثمان عليه خمسة آلاف',
-  'جهز كشف حساب عثمان',
-  'اعرض السند',
+  'كم قيمة المخزون كاملة؟',
+  'كم بعت اليوم؟',
+  'وش الأصناف اللي قربت تخلص؟',
+  'من عليه أكبر دين؟',
 ];
 
 const AUTO_VOICE_STORAGE_KEY = 'waffi_assistant_auto_voice';
@@ -66,7 +74,6 @@ const PENDING_QUEUE_STORAGE_KEY = 'waffi_assistant_pending_queue_v1';
 const RETRY_WAIT_SECONDS = 20;
 const MAX_429_FAILURES_BEFORE_OFFLINE = 3;
 const BUSY_429_MESSAGE = 'انتظر ثواني، المساعد مضغوط شوي...';
-const UNSUPPORTED_VOICE_MESSAGE = 'متصفحك لا يدعم المحادثة الصوتية، استخدم الكتابة';
 const UNCLEAR_VOICE_MESSAGE = 'ما سمعتك واضح، ممكن تعيد؟';
 
 interface QueuedAssistantRequest {
@@ -94,7 +101,7 @@ function createWelcomeMessage(): AssistantChatMessage {
   return {
     id: 'waffi_welcome',
     role: 'assistant',
-    text: 'أهلاً بك يا غالي! أنا مساعد وفّي، جاهز أساعدك في ديونك وحساباتك بالكتابة أو بالصوت. تقدر تسألني عن مجموع ديونك أو تسجّل دين أو سداد، وراح أعرض لك التفاصيل للتأكيد قبل أي تسجيل.',
+    text: 'أهلاً بك يا غالي! أنا مساعد وفّي، أساعدك في المخزون، المبيعات، الأسعار، العملات، والديون بالكتابة أو بالصوت (حتى بدون إنترنت). وأي تعديل سعر أو سداد أعرض لك تفاصيله للتأكيد أولاً.',
     createdAtIso: new Date().toISOString(),
   };
 }
@@ -147,6 +154,7 @@ export const WaffiAssistantWidget: React.FC<WaffiAssistantWidgetProps> = ({
     messageText: string;
   } | null>(null);
   const [isOfflineMode, setIsOfflineMode] = useState(false);
+  const [isTranscribingAudio, setIsTranscribingAudio] = useState(false);
   const [queuedRequests, setQueuedRequests] = useState<QueuedAssistantRequest[]>(() =>
     loadQueuedRequests()
   );
@@ -155,6 +163,9 @@ export const WaffiAssistantWidget: React.FC<WaffiAssistantWidgetProps> = ({
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
   const recognitionRef = useRef<BrowserSpeechRecognition | null>(null);
+  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const mediaStreamRef = useRef<MediaStream | null>(null);
+  const audioChunksRef = useRef<BlobPart[]>([]);
   const autoSendTimerRef = useRef<number | null>(null);
   const retryIntervalRef = useRef<number | null>(null);
   const retryTimeoutRef = useRef<number | null>(null);
@@ -218,8 +229,8 @@ export const WaffiAssistantWidget: React.FC<WaffiAssistantWidgetProps> = ({
 
   const speakArabicText = useCallback(
     (messageId: string, rawText: string) => {
+      // If speechSynthesis is not supported in this browser/WebView, show text silently without any red error
       if (!isSpeechSynthesisSupported()) {
-        setVoiceNotice(UNSUPPORTED_VOICE_MESSAGE);
         return;
       }
 
@@ -268,6 +279,19 @@ export const WaffiAssistantWidget: React.FC<WaffiAssistantWidgetProps> = ({
         // ignore stop errors
       }
     }
+    const recorder = mediaRecorderRef.current;
+    if (recorder && recorder.state !== 'inactive') {
+      try {
+        recorder.stop();
+      } catch {
+        // ignore stop errors
+      }
+      return;
+    }
+    if (mediaStreamRef.current) {
+      mediaStreamRef.current.getTracks().forEach((t) => t.stop());
+      mediaStreamRef.current = null;
+    }
     setIsListening(false);
   }, []);
 
@@ -301,6 +325,10 @@ export const WaffiAssistantWidget: React.FC<WaffiAssistantWidgetProps> = ({
         recognitionRef.current?.abort();
       } catch {
         // ignore
+      }
+      if (mediaStreamRef.current) {
+        mediaStreamRef.current.getTracks().forEach((t) => t.stop());
+        mediaStreamRef.current = null;
       }
       stopSpeaking();
     };
@@ -358,7 +386,11 @@ export const WaffiAssistantWidget: React.FC<WaffiAssistantWidgetProps> = ({
   const latestPendingActionMessage = useMemo(() => {
     for (let i = messages.length - 1; i >= 0; i--) {
       const m = messages[i];
-      if (m.role === 'assistant' && m.proposedAction && m.actionStatus === 'pending') {
+      if (
+        m.role === 'assistant' &&
+        (m.proposedAction || m.proposedErpAction) &&
+        m.actionStatus === 'pending'
+      ) {
         return m;
       }
     }
@@ -459,6 +491,45 @@ export const WaffiAssistantWidget: React.FC<WaffiAssistantWidgetProps> = ({
     }
   };
 
+  const handleConfirmErpAction = (messageId: string, action: ProposedErpAction) => {
+    try {
+      const result = executeErpAssistantAction(action, snapshot.app_settings.businessName || 'المستخدم');
+      const doneMsgId = `asst_erp_done_${Date.now()}`;
+      setMessages((prev) => [
+        ...prev.map((m) => (m.id === messageId ? { ...m, actionStatus: 'executed' as const } : m)),
+        {
+          id: doneMsgId,
+          role: 'assistant',
+          text: result.confirmationText,
+          createdAtIso: new Date().toISOString(),
+        },
+      ]);
+      if (autoVoiceRef.current) {
+        speakArabicText(doneMsgId, result.confirmationText);
+      }
+      showToast(
+        action.actionType === 'UPDATE_ITEM_PRICE'
+          ? `تم تحديث سعر ${action.itemName}`
+          : `تم تسجيل سداد العميل ${action.customerName}`,
+        'success'
+      );
+    } catch (err) {
+      const errMsg = err instanceof Error ? err.message : 'تعذر تنفيذ العملية.';
+      const errId = `asst_err_${Date.now()}`;
+      const fullErr = `عفواً، لم أتمكن من تنفيذ العملية: ${errMsg}`;
+      setMessages((prev) => [
+        ...prev,
+        {
+          id: errId,
+          role: 'assistant',
+          text: fullErr,
+          createdAtIso: new Date().toISOString(),
+          isError: true,
+        },
+      ]);
+    }
+  };
+
   const handleCancelAction = (messageId: string) => {
     const cancelId = `asst_cancel_${Date.now()}`;
     const cancelText = 'تمام يا غالي، تم الإلغاء وما سجّلنا شي.';
@@ -509,13 +580,15 @@ export const WaffiAssistantWidget: React.FC<WaffiAssistantWidgetProps> = ({
     (res: {
       reply: string;
       proposedAction: ProposedAssistantAction | null;
+      proposedErpAction?: ProposedErpAction | null;
       uiAction: AssistantChatMessage['uiAction'];
     }, prefixNote?: string) => {
       const replyId = `asst_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
       const fullReply = prefixNote ? `${prefixNote}\n${res.reply}` : res.reply;
+      const hasProposal = Boolean(res.proposedAction || res.proposedErpAction);
 
       setMessages((prev) => {
-        const updatedPrev = res.proposedAction
+        const updatedPrev = hasProposal
           ? prev.map((m) =>
               m.actionStatus === 'pending' ? { ...m, actionStatus: 'superseded' as const } : m
             )
@@ -529,7 +602,8 @@ export const WaffiAssistantWidget: React.FC<WaffiAssistantWidgetProps> = ({
             text: fullReply,
             createdAtIso: new Date().toISOString(),
             proposedAction: res.proposedAction,
-            actionStatus: res.proposedAction ? 'pending' : undefined,
+            proposedErpAction: res.proposedErpAction ?? null,
+            actionStatus: hasProposal ? 'pending' : undefined,
             uiAction: res.uiAction ?? null,
           },
         ];
@@ -790,12 +864,16 @@ export const WaffiAssistantWidget: React.FC<WaffiAssistantWidgetProps> = ({
       createdAtIso: new Date().toISOString(),
     };
 
-    // Rule 2: ONLY record/edit after explicit "نعم" / "سجل" confirmation
-    if (latestPendingActionMessage?.proposedAction) {
+    // Rule 2: ONLY record/edit after explicit "نعم" / "تأكيد" confirmation
+    if (latestPendingActionMessage?.proposedAction || latestPendingActionMessage?.proposedErpAction) {
       if (isShortAffirmativeArabicReply(text)) {
         setInputValue('');
         setMessages((prev) => [...prev, userMsg]);
-        handleConfirmAction(latestPendingActionMessage.id, latestPendingActionMessage.proposedAction);
+        if (latestPendingActionMessage.proposedErpAction) {
+          handleConfirmErpAction(latestPendingActionMessage.id, latestPendingActionMessage.proposedErpAction);
+        } else if (latestPendingActionMessage.proposedAction) {
+          handleConfirmAction(latestPendingActionMessage.id, latestPendingActionMessage.proposedAction);
+        }
         return;
       }
       if (isShortNegativeArabicReply(text)) {
@@ -824,13 +902,12 @@ export const WaffiAssistantWidget: React.FC<WaffiAssistantWidgetProps> = ({
       return;
     }
 
-    // Step 2: If currently in temporary Offline ("الوضع بدون ذكاء") Mode, queue complex requests
+    // Step 2: Send to Gemini if configured & online, OR seamlessly answer in Offline Mode without blocking!
     if (isOfflineMode) {
       enqueueRequestForGemini(text);
       const queuedMsgId = `asst_queued_${Date.now()}`;
       const queuedMsgText =
-        '«الوضع بدون ذكاء» مفعّل مؤقتاً — تم حفظ طلبك في قائمة الانتظار وسيتنفّذ تلقائياً فور عودة Gemini.\n' +
-        'حالياً يمكنك فوراً: تسجيل دين (مثل: عثمان عليه 5000)، سداد (مثل: عثمان وفّى 500)، عرض كشف حساب، أو عرض السند.';
+        'المساعد يعمل الآن في الوضع المحلي (بدون الحاجة لإنترنت) — يمكنك السؤال عن المخزون، المبيعات، العملات، الديون، وتسجيل السداد وتعديل الأسعار مباشرة.';
       setMessages((prev) => [
         ...prev,
         {
@@ -848,28 +925,87 @@ export const WaffiAssistantWidget: React.FC<WaffiAssistantWidgetProps> = ({
       return;
     }
 
-    if (statusChecked && !isConfigured) {
-      const noKeyId = `asst_nokey_${Date.now()}`;
-      const noKeyText = 'المساعد غير مفعل، أضف مفتاح Gemini في الإعدادات';
-      setMessages((prev) => [
-        ...prev,
-        {
-          id: noKeyId,
-          role: 'assistant',
-          text: noKeyText,
-          createdAtIso: new Date().toISOString(),
-          isNotice: true,
-        },
-      ]);
-      return;
-    }
-
-    // Step 3: Complex conversational query -> Send to Gemini with friendly 20s auto-retry on 429
+    // Step 3: Complex conversational query -> Send to Gemini (with automatic Offline Mode fallback if unconfigured/offline)
     clearRetryTimers();
     await sendToGeminiWithAutoRetry(text, 1);
   };
 
   handleSendRef.current = handleSend;
+
+  const startMediaRecorderFallback = async () => {
+    if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
+      inputRef.current?.focus();
+      return;
+    }
+
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      mediaStreamRef.current = stream;
+      const mimeType = pickSupportedAudioMimeType();
+      const recorder = mimeType ? new MediaRecorder(stream, { mimeType }) : new MediaRecorder(stream);
+      audioChunksRef.current = [];
+      mediaRecorderRef.current = recorder;
+
+      recorder.ondataavailable = (event) => {
+        if (event.data && event.data.size > 0) {
+          audioChunksRef.current.push(event.data);
+        }
+      };
+
+      recorder.onstop = async () => {
+        setIsListening(false);
+        mediaRecorderRef.current = null;
+        if (mediaStreamRef.current) {
+          mediaStreamRef.current.getTracks().forEach((t) => t.stop());
+          mediaStreamRef.current = null;
+        }
+
+        const chunks = audioChunksRef.current;
+        audioChunksRef.current = [];
+        if (chunks.length === 0) return;
+
+        const audioBlob = new Blob(chunks, { type: recorder.mimeType || mimeType || 'audio/webm' });
+        if (audioBlob.size < 120) {
+          pushUnclearVoiceReply();
+          return;
+        }
+
+        setIsTranscribingAudio(true);
+        try {
+          const base64Audio = await blobToBase64(audioBlob);
+          const result = await transcribeAudioWithGemini({
+            base64Audio,
+            mimeType: audioBlob.type || 'audio/webm',
+          });
+
+          if (!result.ok) {
+            setVoiceNotice(result.message);
+            return;
+          }
+
+          setInputValue(result.text);
+          setPendingAutoSend(true);
+          autoSendTimerRef.current = window.setTimeout(() => {
+            autoSendTimerRef.current = null;
+            setPendingAutoSend(false);
+            void handleSendRef.current(result.text);
+          }, 800);
+        } catch (err) {
+          console.log('[Waffi Voice] MediaRecorder transcription error:', err);
+          setVoiceNotice('تعذر معالجة التسجيل الصوتي، يمكنك الكتابة مباشرة.');
+        } finally {
+          setIsTranscribingAudio(false);
+        }
+      };
+
+      recorder.start();
+      setIsListening(true);
+      setVoiceNotice(null);
+    } catch {
+      setIsListening(false);
+      setVoiceNotice('يرجى السماح بإذن الميكروفون لاستخدام التسجيل الصوتي.');
+    }
+  };
 
   const startVoiceListening = async () => {
     clearAutoSendTimer();
@@ -881,25 +1017,32 @@ export const WaffiAssistantWidget: React.FC<WaffiAssistantWidgetProps> = ({
       return;
     }
 
-    if (!isSpeechRecognitionSupported()) {
-      setVoiceNotice(UNSUPPORTED_VOICE_MESSAGE);
-      return;
-    }
-
-    // Explicitly request microphone permission first; immediately release stream so zero audio is stored
+    // Request microphone permission first cleanly
     if (navigator.mediaDevices?.getUserMedia) {
       try {
         const tempStream = await navigator.mediaDevices.getUserMedia({ audio: true });
         tempStream.getTracks().forEach((track) => track.stop());
       } catch {
-        setVoiceNotice('يرجى السماح بإذن الميكروفون من المتصفح لاستخدام المحادثة الصوتية.');
+        setVoiceNotice('يرجى السماح بإذن الميكروفون من إعدادات التطبيق لاستخدام الصوت.');
         return;
       }
     }
 
+    // 1) Fast native SpeechRecognition when supported; 2) MediaRecorder + Gemini audio fallback (e.g. Android WebView)
+    if (!isSpeechRecognitionSupported()) {
+      if (isMediaRecorderSupported()) {
+        await startMediaRecorderFallback();
+      } else {
+        inputRef.current?.focus();
+      }
+      return;
+    }
+
     const SpeechRecognitionCtor = getSpeechRecognitionConstructor();
     if (!SpeechRecognitionCtor) {
-      setVoiceNotice(UNSUPPORTED_VOICE_MESSAGE);
+      if (isMediaRecorderSupported()) {
+        await startMediaRecorderFallback();
+      }
       return;
     }
 
@@ -950,7 +1093,6 @@ export const WaffiAssistantWidget: React.FC<WaffiAssistantWidgetProps> = ({
           .trim();
 
         if (combined) {
-          // Convert spoken Arabic numbers into exact digits right inside the input box so user can verify/edit
           setInputValue(convertSpokenArabicNumbersToDigits(combined));
         }
       };
@@ -964,10 +1106,13 @@ export const WaffiAssistantWidget: React.FC<WaffiAssistantWidgetProps> = ({
         hadSpeechErrorRef.current = true;
         setIsListening(false);
         const code = event.error;
-        if (code === 'not-allowed' || code === 'service-not-allowed') {
-          setVoiceNotice('تم رفض إذن الميكروفون. اسمح بالوصول للميكروفون من إعدادات المتصفح.');
+        if (code === 'not-allowed') {
+          setVoiceNotice('تم رفض إذن الميكروفون. اسمح بالوصول للميكروفون من الإعدادات.');
         } else if (code === 'audio-capture') {
           setVoiceNotice('لم يتم العثور على ميكروفون متصل بجهازك.');
+        } else if ((code === 'service-not-allowed' || code === 'language-not-supported' || code === 'network') && isMediaRecorderSupported()) {
+          // Fallback transparently to MediaRecorder + Gemini audio transcription
+          void startMediaRecorderFallback();
         } else if (code === 'no-speech' || code === 'nomatch') {
           pushUnclearVoiceReply();
         } else if (code !== 'aborted') {
@@ -989,7 +1134,6 @@ export const WaffiAssistantWidget: React.FC<WaffiAssistantWidgetProps> = ({
           return;
         }
 
-        // Guard against garbled low-confidence recognition (never guess!)
         if (bestConfidenceRef.current > 0 && bestConfidenceRef.current < 0.28) {
           setInputValue('');
           pushUnclearVoiceReply();
@@ -1000,7 +1144,6 @@ export const WaffiAssistantWidget: React.FC<WaffiAssistantWidgetProps> = ({
         setInputValue(convertedText);
         setPendingAutoSend(true);
 
-        // Display in input box briefly so user can tap/edit if needed, then auto-send automatically
         autoSendTimerRef.current = window.setTimeout(() => {
           autoSendTimerRef.current = null;
           setPendingAutoSend(false);
@@ -1012,8 +1155,118 @@ export const WaffiAssistantWidget: React.FC<WaffiAssistantWidgetProps> = ({
       recognition.start();
     } catch {
       setIsListening(false);
-      setVoiceNotice(UNSUPPORTED_VOICE_MESSAGE);
+      if (isMediaRecorderSupported()) {
+        await startMediaRecorderFallback();
+      }
     }
+  };
+
+  const renderProposedErpActionCard = (msg: AssistantChatMessage) => {
+    const action = msg.proposedErpAction;
+    if (!action) return null;
+
+    const isPrice = action.actionType === 'UPDATE_ITEM_PRICE';
+    const title = isPrice ? 'تأكيد تعديل سعر صنف' : 'تأكيد تسجيل سداد عميل';
+
+    return (
+      <div className="mt-2.5 p-3 rounded-xl bg-[#F3F8F5] dark:bg-slate-800/90 border border-[#C9A227]/70 text-slate-900 dark:text-slate-100 space-y-2.5">
+        <div className="flex items-center justify-between gap-2">
+          <span className="text-[11px] font-extrabold text-[#0B3D2E] dark:text-[#C9A227] flex items-center gap-1">
+            {isPrice ? <Edit3 className="w-3.5 h-3.5" /> : <Sparkles className="w-3.5 h-3.5" />}
+            {title}
+          </span>
+          <span className="text-[10px] font-bold px-2 py-0.5 rounded-md bg-[#0B3D2E] text-[#C9A227]">
+            {isPrice ? 'تحديث تسعيرة' : 'سداد عميل'}
+          </span>
+        </div>
+
+        <div className="bg-white dark:bg-slate-900/80 p-2.5 rounded-lg border border-slate-200/80 dark:border-slate-700 space-y-1.5 text-xs">
+          {isPrice ? (
+            <>
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-slate-500">الصنف:</span>
+                <span className="font-bold">{action.itemName}</span>
+              </div>
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-slate-500">السعر الحالي:</span>
+                <span className="font-num font-semibold text-slate-600">
+                  {formatMinorAmount(action.currentPriceMinor, action.currency, lang)}
+                </span>
+              </div>
+              <div className="flex items-center justify-between gap-2 pt-1 border-t border-slate-100 dark:border-slate-800">
+                <span className="text-slate-500">السعر الجديد:</span>
+                <span className="font-num font-extrabold text-sm text-[#0B3D2E] dark:text-[#C9A227]">
+                  {formatMinorAmount(action.newPriceMinor, action.currency, lang)}
+                </span>
+              </div>
+            </>
+          ) : (
+            <>
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-slate-500">العميل:</span>
+                <span className="font-bold">{action.customerName}</span>
+              </div>
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-slate-500">الدين الحالي:</span>
+                <span className="font-num font-semibold text-rose-600">
+                  {formatMinorAmount(action.currentDebtMinor, action.customerCurrency, lang)}
+                </span>
+              </div>
+              <div className="flex items-center justify-between gap-2 pt-1 border-t border-slate-100 dark:border-slate-800">
+                <span className="text-slate-500">مبلغ السداد:</span>
+                <span className="font-num font-extrabold text-sm text-[#0B3D2E] dark:text-[#C9A227]">
+                  {formatMinorAmount(action.amountMinor, action.currency, lang)}
+                </span>
+              </div>
+            </>
+          )}
+        </div>
+
+        {msg.actionStatus === 'pending' && (
+          <div className="space-y-1.5">
+            <div className="text-[11px] font-bold text-[#0B3D2E] dark:text-[#C9A227]">
+              هل أأكد؟
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => handleConfirmErpAction(msg.id, action)}
+                className="flex-1 min-h-[36px] px-3 py-1.5 rounded-xl bg-[#0B3D2E] hover:bg-[#082d22] text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors border border-[#C9A227]/60"
+              >
+                <Check className="w-3.5 h-3.5 text-[#C9A227]" />
+                <span>تأكيد</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => handleCancelAction(msg.id)}
+                className="min-h-[36px] px-4 py-1.5 rounded-xl bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-300 text-xs font-bold border border-slate-200 dark:border-slate-700 cursor-pointer transition-colors"
+              >
+                لا
+              </button>
+            </div>
+          </div>
+        )}
+
+        {msg.actionStatus === 'executed' && (
+          <div className="flex items-center gap-1.5 text-[11px] font-bold text-emerald-700 dark:text-emerald-400">
+            <CheckCircle2 className="w-3.5 h-3.5" />
+            <span>تم التأكيد والتنفيذ بنجاح</span>
+          </div>
+        )}
+
+        {msg.actionStatus === 'cancelled' && (
+          <div className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+            تم الإلغاء بدون تغيير
+          </div>
+        )}
+
+        {msg.actionStatus === 'superseded' && (
+          <div className="text-[11px] font-semibold text-amber-700 dark:text-amber-400">
+            تم تحديث الاقتراح أدناه
+          </div>
+        )}
+      </div>
+    );
   };
 
   const renderProposedActionCard = (msg: AssistantChatMessage) => {
@@ -1352,7 +1605,6 @@ export const WaffiAssistantWidget: React.FC<WaffiAssistantWidgetProps> = ({
                   type="button"
                   onClick={() => {
                     if (!isSpeechSynthesisSupported()) {
-                      setVoiceNotice(UNSUPPORTED_VOICE_MESSAGE);
                       return;
                     }
                     setAutoVoiceReply((prev) => {
@@ -1527,6 +1779,7 @@ export const WaffiAssistantWidget: React.FC<WaffiAssistantWidgetProps> = ({
 
                       <div className="whitespace-pre-wrap break-words">{msg.text}</div>
                       {!isUser && renderProposedActionCard(msg)}
+                      {!isUser && renderProposedErpActionCard(msg)}
                       {!isUser && renderUiActionCard(msg)}
                     </div>
                   </div>
@@ -1591,10 +1844,10 @@ export const WaffiAssistantWidget: React.FC<WaffiAssistantWidgetProps> = ({
                   </div>
                   <div className="min-w-0">
                     <div className="text-xs font-extrabold text-red-700 dark:text-red-300">
-                      أنا أستمع إليك...
+                      أسمعك... تكلم الآن
                     </div>
                     <div className="text-[10.5px] text-red-600/85 dark:text-red-400 truncate">
-                      تحدّث بوضوح، وسيظهر النص في مربع الكتابة ويُرسل تلقائياً
+                      تحدّث بوضوح، وعند الانتهاء يظهر النص في مربع الكتابة
                     </div>
                   </div>
                 </div>
@@ -1605,8 +1858,15 @@ export const WaffiAssistantWidget: React.FC<WaffiAssistantWidgetProps> = ({
                   className="h-9 px-3 rounded-xl bg-red-600 hover:bg-red-700 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer shrink-0 shadow-xs"
                 >
                   <Square className="w-3 h-3 fill-current" />
-                  <span>جارٍ الاستماع...</span>
+                  <span>إيقاف التسجيل</span>
                 </button>
+              </div>
+            )}
+
+            {isTranscribingAudio && !isListening && (
+              <div className="px-4 py-2 bg-[#F3F8F5] dark:bg-slate-900 border-t border-[#C9A227]/40 flex items-center gap-2 text-xs font-bold text-[#0B3D2E] dark:text-[#C9A227] shrink-0">
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                <span>جارٍ تحويل الصوت إلى نص عربي...</span>
               </div>
             )}
 
@@ -1650,7 +1910,9 @@ export const WaffiAssistantWidget: React.FC<WaffiAssistantWidgetProps> = ({
                 disabled={isSending}
                 placeholder={
                   isListening
-                    ? 'أنا أستمع إليك...'
+                    ? 'أسمعك... تكلم الآن'
+                    : isTranscribingAudio
+                    ? 'جارٍ تحويل الصوت لنص...'
                     : 'اكتب أو اضغط الميكروفون وتحدث...'
                 }
                 className="flex-1 min-h-[46px] px-3.5 py-2 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 text-xs sm:text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:border-[#0B3D2E] dark:focus:border-[#C9A227]"
@@ -1660,16 +1922,17 @@ export const WaffiAssistantWidget: React.FC<WaffiAssistantWidgetProps> = ({
               <button
                 type="button"
                 onClick={() => void startVoiceListening()}
-                disabled={isSending}
-                aria-label={isListening ? 'إيقاف الاستماع' : 'التحدث بالميكروفون'}
-                title={isListening ? 'جارٍ الاستماع... اضغط للإيقاف' : 'تحدث بالصوت'}
-                className={`min-w-[48px] min-h-[46px] px-3 rounded-xl flex items-center justify-center gap-1.5 text-xs font-extrabold cursor-pointer transition-all shrink-0 border-2 ${
+                disabled={isSending || isTranscribingAudio}
+                aria-label={isListening ? 'أسمعك... تكلم الآن — اضغط للإيقاف' : 'التحدث بالميكروفون'}
+                title={isListening ? 'أسمعك... تكلم الآن' : 'تحدث بالصوت'}
+                className={`min-w-[54px] min-h-[48px] px-3.5 rounded-xl flex items-center justify-center gap-1.5 text-xs font-extrabold cursor-pointer transition-all shrink-0 border-2 ${
                   isListening
                     ? 'bg-red-600 hover:bg-red-700 text-white border-red-300 shadow-md shadow-red-600/35 animate-pulse'
                     : 'bg-[#F3F8F5] dark:bg-slate-800 hover:bg-[#0B3D2E] hover:text-white text-[#0B3D2E] dark:text-[#C9A227] border-[#C9A227]'
                 }`}
               >
                 <Mic className="w-5 h-5" />
+                {isListening && <span className="hidden sm:inline">أسمعك... تكلم الآن</span>}
               </button>
 
               {/* Send Button */}

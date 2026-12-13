@@ -23,6 +23,12 @@ import {
 } from '../../domain/calculator/ledgerCalculator';
 import { LedgerUseCases } from '../../domain/usecase/useCases';
 import { LocalLedgerDatabase } from '../../data/local/database';
+import {
+  GEMINI_FLASH_ENDPOINT,
+  ProposedErpAction,
+  buildFullErpAndLedgerContext,
+  hydrateGeminiApiKeyFromDesktop,
+} from './waffiErpAssistant';
 
 export interface ProposedAssistantAction {
   actionType: 'ADD_DEBT' | 'RECORD_PAYMENT' | 'EDIT_TRANSACTION';
@@ -83,6 +89,7 @@ export interface AssistantChatMessage {
   text: string;
   createdAtIso: string;
   proposedAction?: ProposedAssistantAction | null;
+  proposedErpAction?: ProposedErpAction | null;
   actionStatus?: 'pending' | 'executed' | 'cancelled' | 'superseded';
   uiAction?: AssistantUiAction | null;
   isError?: boolean;
@@ -113,7 +120,9 @@ export interface AssistantStatusResponse {
 export interface AssistantChatResponse {
   reply: string;
   proposedAction: ProposedAssistantAction | null;
+  proposedErpAction?: ProposedErpAction | null;
   uiAction: AssistantUiAction | null;
+  offlineFallback?: boolean;
 }
 
 /**
@@ -169,6 +178,12 @@ export function isShortAffirmativeArabicReply(text: string): boolean {
     'نعم سجل',
     'نعم اعتمد',
     'نعم اعتمده',
+    'نعم اكد',
+    'نعم تاكيد',
+    'اكد',
+    'تاكيد',
+    'تأكيد',
+    'مؤكد',
     'ايوه اضفه',
     'ايوه سجله',
     'ايوه سجل',
@@ -375,22 +390,73 @@ export function buildLedgerAssistantContext(
 
 export async function fetchAssistantStatus(): Promise<AssistantStatusResponse> {
   try {
-    const res = await fetch('/api/assistant/status');
-    if (!res.ok) {
+    const key = await hydrateGeminiApiKeyFromDesktop();
+    if (!key) {
       return {
         configured: false,
-        model: 'gemini-2.5-flash',
-        message: 'المساعد غير مفعل، أضف مفتاح Gemini في الإعدادات',
+        model: 'gemini-1.5-flash',
+        message: 'يعمل في الوضع المحلي (أضف مفتاح Gemini في الإعدادات للذكاء الاصطناعي المتقدم).',
       };
     }
-    return (await res.json()) as AssistantStatusResponse;
-  } catch {
+    return {
+      configured: true,
+      model: 'gemini-1.5-flash',
+      message: 'مفتاح Gemini محفوظ وجاهز للاتصال.',
+    };
+  } catch (err) {
+    console.log('[Waffi Assistant] fetchAssistantStatus error:', err);
     return {
       configured: false,
-      model: 'gemini-2.5-flash',
-      message: 'تعذر التحقق من اتصال المساعد حالياً.',
+      model: 'gemini-1.5-flash',
+      message: 'يعمل في الوضع المحلي حالياً.',
     };
   }
+}
+
+function buildOfflineFallbackReply(userMessage: string): string {
+  return [
+    'أهلاً بك! المساعد يعمل الآن في الوضع المحلي (بدون الحاجة لإنترنت أو مفتاح Gemini).',
+    `لم أفهم طلبك «${userMessage}» بالكامل محلياً، لكن يمكنك سؤالي مباشرة عن:`,
+    '• المخزون: "كم باقي من آيفون 13؟" ، "وش الأصناف اللي خلصت؟" ، "كم قيمة المخزون كاملة؟"',
+    '• المبيعات: "كم بعت اليوم؟" ، "وش أكثر صنف انباع؟" ، "اعرض آخر 5 فواتير بيع"',
+    '• الأسعار والعملات: "كم سعر سامسونج A15؟" ، "غيّر سعر الصنف X إلى 50000" ، "حوّل 100 دولار لليمني"',
+    '• الديون: "كم دين عثمان؟" ، "من عليه أكبر دين؟" ، "سجّل سداد 20000 على عثمان"',
+  ].join('\n');
+}
+
+function safeExtractGeminiJson(rawText: string): {
+  reply: string;
+  proposedAction?: ProposedAssistantAction | null;
+  proposedErpAction?: ProposedErpAction | null;
+} {
+  const cleaned = rawText
+    .replace(/^```json\s*/i, '')
+    .replace(/^```\s*/i, '')
+    .replace(/```\s*$/i, '')
+    .trim();
+
+  try {
+    const parsed = JSON.parse(cleaned) as {
+      reply?: string;
+      proposedAction?: ProposedAssistantAction | null;
+      proposedErpAction?: ProposedErpAction | null;
+    };
+    if (parsed && typeof parsed.reply === 'string' && parsed.reply.trim()) {
+      return {
+        reply: parsed.reply.trim(),
+        proposedAction: parsed.proposedAction ?? null,
+        proposedErpAction: parsed.proposedErpAction ?? null,
+      };
+    }
+  } catch {
+    // Fallback to plain text response from Gemini
+  }
+
+  return {
+    reply: rawText.trim() || 'حاضرين يا غالي، كيف أقدر أساعدك في حساباتك ومخزونك؟',
+    proposedAction: null,
+    proposedErpAction: null,
+  };
 }
 
 export async function sendWaffiAssistantMessage(params: {
@@ -400,46 +466,117 @@ export async function sendWaffiAssistantMessage(params: {
   lastSavedTransaction?: AssistantTransactionRef | null;
   pendingProposal?: ProposedAssistantAction | null;
 }): Promise<AssistantChatResponse> {
-  const response = await fetch('/api/assistant/chat', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      message: params.message,
-      history: params.history,
-      ledgerContext: buildLedgerAssistantContext(params.snapshot, {
-        lastSavedTransaction: params.lastSavedTransaction,
-        pendingProposal: params.pendingProposal,
-      }),
-    }),
-  });
+  const apiKey = await hydrateGeminiApiKeyFromDesktop();
 
-  const data = (await response.json().catch(() => ({}))) as {
-    reply?: string;
-    proposedAction?: ProposedAssistantAction | null;
-    uiAction?: AssistantUiAction | null;
-    error?: string;
-    code?: string;
-    retryAfterSeconds?: number;
-  };
-
-  if (!response.ok) {
-    const isQuota = response.status === 429 || data.code === 'QUOTA_EXCEEDED';
-    const message = isQuota
-      ? 'انتظر ثواني، المساعد مضغوط شوي...'
-      : data.error || 'تعذر الاتصال بمساعد وفّي حالياً، حاول مرة أخرى.';
-    throw new AssistantApiError(
-      message,
-      response.status,
-      isQuota ? 'QUOTA_EXCEEDED' : data.code || 'UPSTREAM_ERROR',
-      isQuota ? data.retryAfterSeconds ?? 20 : undefined
-    );
+  if (!apiKey || (typeof navigator !== 'undefined' && navigator.onLine === false)) {
+    return {
+      reply: buildOfflineFallbackReply(params.message),
+      proposedAction: null,
+      proposedErpAction: null,
+      uiAction: null,
+      offlineFallback: true,
+    };
   }
 
-  return {
-    reply: data.reply || 'حاضرين يا غالي، كيف أقدر أساعدك في حساباتك؟',
-    proposedAction: data.proposedAction ?? null,
-    uiAction: data.uiAction ?? null,
+  const fullContext = {
+    ledger: buildLedgerAssistantContext(params.snapshot, {
+      lastSavedTransaction: params.lastSavedTransaction,
+      pendingProposal: params.pendingProposal,
+    }),
+    erpStore: buildFullErpAndLedgerContext(params.snapshot),
   };
+
+  const systemPrompt = [
+    'أنت "مساعد وفّي" المحاسبي والتجاري الذكي لتطبيق waffi-plus.',
+    'تفهم اللهجة اليمنية والخليجية والعربية الفصحى (مثل: كم باقي، جهز كشف، سدد، كم عليه، كم بعت، وش خلص).',
+    'استخدم الأرقام والبيانات الموجودة في السياق التالي فقط ولا تخمّن أي أرقام من عندك:',
+    JSON.stringify(fullContext),
+    '',
+    'قواعد صارمة:',
+    '1. أجب باللغة العربية باختصار ووضوح.',
+    '2. إذا طلب المستخدم تسجيل دين أو سداد أو تعديل سعر، لا تفترض التنفيذ أبداً — أعرض التفاصيل بوضوح واطلب التأكيد بعبارة: "هل أأكد؟" واضبط proposedAction أو proposedErpAction إن أمكن.',
+    '3. أعد الجواب بصيغة JSON فقط بدون أي نص خارجي، كالتالي:',
+    '{"reply":"نص الرد العربي","proposedAction":null,"proposedErpAction":null}',
+  ].join('\n');
+
+  const recentHistory = params.history
+    .slice(-8)
+    .map((h) => `${h.role === 'user' ? 'المستخدم' : 'مساعد وفّي'}: ${h.text}`)
+    .join('\n');
+
+  try {
+    const url = `${GEMINI_FLASH_ENDPOINT}?key=${encodeURIComponent(apiKey)}`;
+    const response = await fetch(url, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        contents: [
+          {
+            parts: [
+              {
+                text: `${systemPrompt}\n\n${recentHistory ? `المحادثة السابقة:\n${recentHistory}\n\n` : ''}سؤال المستخدم الآن: ${params.message}`,
+              },
+            ],
+          },
+        ],
+        generationConfig: {
+          temperature: 0.2,
+          responseMimeType: 'application/json',
+        },
+      }),
+    });
+
+    if (response.status === 400 || response.status === 401 || response.status === 403) {
+      throw new AssistantApiError(
+        'المفتاح خاطئ، انسخ المفتاح من aistudio.google.com',
+        response.status,
+        'INVALID_KEY'
+      );
+    }
+
+    if (response.status === 429) {
+      throw new AssistantApiError('انتظر ثواني، المساعد مضغوط شوي...', 429, 'QUOTA_EXCEEDED', 20);
+    }
+
+    if (!response.ok) {
+      return {
+        reply: buildOfflineFallbackReply(params.message),
+        proposedAction: null,
+        proposedErpAction: null,
+        uiAction: null,
+        offlineFallback: true,
+      };
+    }
+
+    const payload = await response.json().catch(() => ({}));
+    const textOutput =
+      payload?.candidates?.[0]?.content?.parts
+        ?.map((p: { text?: string }) => p?.text || '')
+        .join('\n')
+        .trim() || '';
+
+    const extracted = safeExtractGeminiJson(textOutput);
+    return {
+      reply: extracted.reply,
+      proposedAction: extracted.proposedAction ?? null,
+      proposedErpAction: extracted.proposedErpAction ?? null,
+      uiAction: null,
+    };
+  } catch (err) {
+    if (err instanceof AssistantApiError) {
+      throw err;
+    }
+    console.log('[Waffi Assistant] Gemini network fallback:', err);
+    return {
+      reply: `تحقق من الانترنت — يعمل المساعد الآن في الوضع المحلي:\n\n${buildOfflineFallbackReply(params.message)}`,
+      proposedAction: null,
+      proposedErpAction: null,
+      uiAction: null,
+      offlineFallback: true,
+    };
+  }
 }
 
 function formatRemainingBalanceLabel(

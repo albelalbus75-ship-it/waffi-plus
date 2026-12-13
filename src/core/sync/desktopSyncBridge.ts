@@ -65,6 +65,8 @@ export interface WaffiDesktopBridge {
     fileName: string,
     content: string
   ) => Promise<{ ok: boolean; path?: string; directory?: string; error?: string }>;
+  saveGeminiApiKey?: (key: string) => Promise<{ ok: boolean; error?: string }>;
+  loadGeminiApiKey?: () => Promise<{ ok: boolean; key: string; error?: string }>;
   onUpdaterEvent?: (cb: (event: ElectronUpdaterEvent) => void) => () => void;
 }
 

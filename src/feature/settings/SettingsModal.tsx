@@ -15,6 +15,12 @@ import {
   Trash2,
 } from 'lucide-react';
 import { fetchAssistantStatus } from '../../core/assistant/waffiAssistantService';
+import {
+  GeminiConnectionTestResult,
+  hydrateGeminiApiKeyFromDesktop,
+  saveGeminiApiKey,
+  testGeminiApiConnection,
+} from '../../core/assistant/waffiErpAssistant';
 import { Currency, Language, ThemeMode } from '../../domain/model/types';
 import {
   ALL_CURRENCIES,
@@ -57,6 +63,11 @@ export const SettingsModal: React.FC<{ open: boolean; onClose: () => void }> = (
   const [confirmReset, setConfirmReset] = useState(false);
   const [settingsTab, setSettingsTab] = useState<'GENERAL' | 'UPDATES'>('GENERAL');
   const [assistantConfigured, setAssistantConfigured] = useState<boolean | null>(null);
+  const [geminiApiKeyInput, setGeminiApiKeyInput] = useState('');
+  const [showGeminiKey, setShowGeminiKey] = useState(false);
+  const [savingGeminiKey, setSavingGeminiKey] = useState(false);
+  const [testingGeminiKey, setTestingGeminiKey] = useState(false);
+  const [geminiTestResult, setGeminiTestResult] = useState<GeminiConnectionTestResult | null>(null);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [updateFeedback, setUpdateFeedback] = useState<{
     kind: 'up_to_date' | 'offline' | 'error';
@@ -71,14 +82,58 @@ export const SettingsModal: React.FC<{ open: boolean; onClose: () => void }> = (
     if (!open) return;
     let active = true;
     setUpdateFeedback(null);
+    setGeminiTestResult(null);
     setAutoUpdateEnabled(getAutoUpdateCheckEnabled());
-    void fetchAssistantStatus().then((res) => {
-      if (active) setAssistantConfigured(res.configured);
-    });
+    void Promise.all([fetchAssistantStatus(), hydrateGeminiApiKeyFromDesktop()]).then(
+      ([res, storedKey]) => {
+        if (!active) return;
+        setAssistantConfigured(res.configured);
+        setGeminiApiKeyInput(storedKey);
+      }
+    );
     return () => {
       active = false;
     };
   }, [open]);
+
+  const handleSaveGeminiKey = async () => {
+    setSavingGeminiKey(true);
+    setGeminiTestResult(null);
+    try {
+      const res = await saveGeminiApiKey(geminiApiKeyInput);
+      const trimmed = geminiApiKeyInput.trim();
+      setAssistantConfigured(Boolean(trimmed));
+      if (res.ok) {
+        showToast(
+          trimmed
+            ? isAr
+              ? 'تم حفظ مفتاح Gemini بنجاح'
+              : 'Gemini API key saved'
+            : isAr
+            ? 'تم مسح مفتاح Gemini'
+            : 'Gemini API key cleared',
+          'success'
+        );
+      } else {
+        showToast(res.error || 'تعذر حفظ المفتاح محلياً', 'error');
+      }
+    } finally {
+      setSavingGeminiKey(false);
+    }
+  };
+
+  const handleTestGeminiConnection = async () => {
+    setTestingGeminiKey(true);
+    try {
+      await saveGeminiApiKey(geminiApiKeyInput);
+      const trimmed = geminiApiKeyInput.trim();
+      setAssistantConfigured(Boolean(trimmed));
+      const result = await testGeminiApiConnection(trimmed);
+      setGeminiTestResult(result);
+    } finally {
+      setTestingGeminiKey(false);
+    }
+  };
 
   const handleCheckForUpdates = async () => {
     if (checkingUpdate) return;
@@ -511,48 +566,115 @@ export const SettingsModal: React.FC<{ open: boolean; onClose: () => void }> = (
           {pinError && <p className="text-xs text-red-600 dark:text-red-400">{pinError}</p>}
         </div>
 
-        {/* مساعد وفّي الذكي — Server-Side Gemini Status */}
-        <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/80 dark:border-slate-700/80 flex items-center justify-between gap-3">
-          <div className="flex items-start gap-2.5 min-w-0">
-            <div className="w-9 h-9 rounded-xl bg-[#0B3D2E] text-[#C9A227] border border-[#C9A227]/60 flex items-center justify-center shrink-0">
-              <Bot className="w-5 h-5" />
-            </div>
-            <div className="min-w-0">
-              <div className="text-xs font-extrabold text-slate-900 dark:text-slate-100">
-                {isAr ? 'مساعد وفّي الذكي (Gemini)' : 'Waffi Smart Assistant (Gemini)'}
+        {/* مساعد وفّي الذكي — Gemini API Key Settings & Live Connectivity Test */}
+        <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/80 dark:border-slate-700/80 space-y-3">
+          <div className="flex items-start justify-between gap-3">
+            <div className="flex items-start gap-2.5 min-w-0">
+              <div className="w-9 h-9 rounded-xl bg-[#0B3D2E] text-[#C9A227] border border-[#C9A227]/60 flex items-center justify-center shrink-0">
+                <Bot className="w-5 h-5" />
               </div>
-              <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 leading-relaxed">
-                {assistantConfigured === null
-                  ? isAr
-                    ? 'جارٍ التحقق من حالة الربط...'
-                    : 'Checking assistant status...'
-                  : assistantConfigured
-                  ? isAr
-                    ? 'المساعد مفعّل وجاهز للإجابة عن ديونك وحساباتك عبر الخادم الآمن.'
-                    : 'Assistant is active and connected securely via the server.'
-                  : isAr
-                  ? 'المساعد غير مفعل، أضف متغير GEMINI_API_KEY في ملف .env أو إعدادات الخادم.'
-                  : 'Assistant inactive. Configure GEMINI_API_KEY in server environment.'}
-              </p>
+              <div className="min-w-0">
+                <div className="text-xs font-extrabold text-slate-900 dark:text-slate-100">
+                  {isAr ? 'المساعد الذكي (Gemini API)' : 'Waffi Smart Assistant (Gemini API)'}
+                </div>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 leading-relaxed">
+                  {isAr
+                    ? 'احفظ مفتاح Gemini محلياً للذكاء الاصطناعي المتقدم وتفريغ الصوت. بدون مفتاح أو إنترنت، يعمل المساعد تلقائياً في الوضع المحلي من بيانات متجرك.'
+                    : 'Save Gemini API Key locally for advanced AI & voice transcription. Works offline seamlessly from local store data.'}
+                </p>
+              </div>
             </div>
+
+            {assistantConfigured !== null && (
+              <span
+                className={`shrink-0 px-2.5 py-1 rounded-lg text-[11px] font-bold ${
+                  assistantConfigured
+                    ? 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800'
+                    : 'bg-amber-50 dark:bg-amber-950/50 text-amber-800 dark:text-amber-300 border border-amber-200 dark:border-amber-800'
+                }`}
+              >
+                {assistantConfigured
+                  ? isAr
+                    ? 'مفتاح محفوظ'
+                    : 'Key Saved'
+                  : isAr
+                  ? 'الوضع المحلي'
+                  : 'Offline Mode'}
+              </span>
+            )}
           </div>
-          {assistantConfigured !== null && (
-            <span
-              className={`shrink-0 px-2.5 py-1 rounded-lg text-[11px] font-bold ${
-                assistantConfigured
-                  ? 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800'
-                  : 'bg-amber-50 dark:bg-amber-950/50 text-amber-800 dark:text-amber-300 border border-amber-200 dark:border-amber-800'
-              }`}
-            >
-              {assistantConfigured
-                ? isAr
-                  ? 'مفعّل'
-                  : 'Active'
-                : isAr
-                ? 'غير مفعل'
-                : 'Inactive'}
-            </span>
-          )}
+
+          <div className="space-y-2">
+            <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-300">
+              {isAr ? 'مفتاح Gemini API Key' : 'Gemini API Key'}
+            </label>
+            <div className="flex flex-col sm:flex-row gap-2">
+              <div className="relative flex-1">
+                <input
+                  type={showGeminiKey ? 'text' : 'password'}
+                  dir="ltr"
+                  value={geminiApiKeyInput}
+                  onChange={(e) => {
+                    setGeminiApiKeyInput(e.target.value);
+                    setGeminiTestResult(null);
+                  }}
+                  placeholder="AIzaSy..."
+                  className="w-full px-3 py-2 text-xs rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 focus:outline-none focus:border-[#0B3D2E] dark:focus:border-[#C9A227]"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowGeminiKey((v) => !v)}
+                  className="absolute inset-y-0 right-2.5 text-[10.5px] font-bold text-slate-500 hover:text-slate-800 dark:hover:text-slate-200 cursor-pointer"
+                >
+                  {showGeminiKey ? 'إخفاء' : 'إظهار'}
+                </button>
+              </div>
+              <div className="flex gap-2 shrink-0">
+                <AppButton
+                  size="sm"
+                  variant="primary"
+                  disabled={savingGeminiKey}
+                  onClick={() => void handleSaveGeminiKey()}
+                >
+                  {savingGeminiKey ? 'جارٍ الحفظ...' : 'حفظ'}
+                </AppButton>
+                <AppButton
+                  size="sm"
+                  variant="outline"
+                  disabled={testingGeminiKey}
+                  icon={
+                    testingGeminiKey ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <RefreshCw className="w-3.5 h-3.5" />
+                    )
+                  }
+                  onClick={() => void handleTestGeminiConnection()}
+                >
+                  {testingGeminiKey ? 'جارٍ الفحص...' : 'فحص الاتصال'}
+                </AppButton>
+              </div>
+            </div>
+
+            {geminiTestResult && (
+              <div
+                className={`px-3 py-2 rounded-xl text-xs font-bold flex items-center gap-2 border ${
+                  geminiTestResult.ok
+                    ? 'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-800 dark:text-emerald-200 border-emerald-200 dark:border-emerald-800'
+                    : geminiTestResult.status === 'offline'
+                    ? 'bg-amber-50 dark:bg-amber-950/50 text-amber-900 dark:text-amber-200 border-amber-200 dark:border-amber-800'
+                    : 'bg-red-50 dark:bg-red-950/50 text-red-700 dark:text-red-300 border-red-200 dark:border-red-800'
+                }`}
+              >
+                {geminiTestResult.ok ? (
+                  <CheckCircle2 className="w-4 h-4 shrink-0" />
+                ) : (
+                  <AlertCircle className="w-4 h-4 shrink-0" />
+                )}
+                <span>{geminiTestResult.message}</span>
+              </div>
+            )}
+          </div>
         </div>
 
         {/* حول التطبيق — About App Section */}

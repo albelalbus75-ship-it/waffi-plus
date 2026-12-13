@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain, Menu, Notification, session, shell } = require('electron');
+const { app, BrowserWindow, ipcMain, Menu, Notification, safeStorage, session, shell } = require('electron');
 const fs = require('fs');
 const http = require('http');
 const os = require('os');
@@ -523,6 +523,56 @@ ipcMain.handle('waffi-updater-install', async () => {
 ipcMain.handle('waffi-updater-set-auto', async (_event, enabled) => {
   writeAutoCheckEnabled(enabled);
   return { ok: true, autoCheck: Boolean(enabled) };
+});
+
+function getGeminiKeyFilePath() {
+  return path.join(persistentUserData, 'gemini-key.json');
+}
+
+ipcMain.handle('waffi-save-gemini-key', async (_event, rawKey) => {
+  try {
+    fs.mkdirSync(persistentUserData, { recursive: true });
+    const cleanKey = String(rawKey || '').trim();
+    const targetPath = getGeminiKeyFilePath();
+    if (!cleanKey) {
+      if (fs.existsSync(targetPath)) {
+        fs.unlinkSync(targetPath);
+      }
+      return { ok: true };
+    }
+    if (safeStorage && typeof safeStorage.isEncryptionAvailable === 'function' && safeStorage.isEncryptionAvailable()) {
+      const encrypted = safeStorage.encryptString(cleanKey).toString('base64');
+      fs.writeFileSync(targetPath, JSON.stringify({ encrypted: true, value: encrypted }), 'utf8');
+    } else {
+      const encoded = Buffer.from(cleanKey, 'utf8').toString('base64');
+      fs.writeFileSync(targetPath, JSON.stringify({ encrypted: false, value: encoded }), 'utf8');
+    }
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, error: err && err.message ? err.message : String(err) };
+  }
+});
+
+ipcMain.handle('waffi-load-gemini-key', async () => {
+  try {
+    const targetPath = getGeminiKeyFilePath();
+    if (!fs.existsSync(targetPath)) {
+      return { ok: true, key: '' };
+    }
+    const raw = fs.readFileSync(targetPath, 'utf8');
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed.value !== 'string') {
+      return { ok: true, key: '' };
+    }
+    if (parsed.encrypted && safeStorage && typeof safeStorage.decryptString === 'function') {
+      const decrypted = safeStorage.decryptString(Buffer.from(parsed.value, 'base64'));
+      return { ok: true, key: decrypted.trim() };
+    }
+    const decoded = Buffer.from(parsed.value, 'base64').toString('utf8');
+    return { ok: true, key: decoded.trim() };
+  } catch (err) {
+    return { ok: false, key: '', error: err && err.message ? err.message : String(err) };
+  }
 });
 
 ipcMain.handle('waffi-save-preupdate-backup', async (_event, payload) => {

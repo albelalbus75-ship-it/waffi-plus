@@ -20,6 +20,8 @@ contextBridge.exposeInMainWorld('waffiDesktop', {
   updaterSetAutoCheck: (enabled) => ipcRenderer.invoke('waffi-updater-set-auto', enabled),
   savePreUpdateBackup: (fileName, content) =>
     ipcRenderer.invoke('waffi-save-preupdate-backup', { fileName, content }),
+  saveGeminiApiKey: (key) => ipcRenderer.invoke('waffi-save-gemini-key', key),
+  loadGeminiApiKey: () => ipcRenderer.invoke('waffi-load-gemini-key'),
   onUpdaterEvent: (callback) => {
     const handler = (_event, data) => callback(data);
     ipcRenderer.on('waffi-updater-event', handler);
