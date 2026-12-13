@@ -83,6 +83,18 @@ jobs:
           if [ ! -d "android" ]; then
             npx cap add android
           fi
+          if ! npx --yes @capacitor/assets generate --android --assetPath assets; then
+            if command -v convert >/dev/null 2>&1 && [ -f "public/pwa-512x512.png" ]; then
+              for dir_sz in "mipmap-mdpi:48" "mipmap-hdpi:72" "mipmap-xhdpi:96" "mipmap-xxhdpi:144" "mipmap-xxxhdpi:192"; do
+                d="${dir_sz%%:*}"; sz="${dir_sz##*:}"
+                RES_DIR="android/app/src/main/res/$d"
+                if [ -d "$RES_DIR" ]; then
+                  convert "public/pwa-512x512.png" -resize "${sz}x${sz}" "$RES_DIR/ic_launcher.png" || true
+                  convert "public/pwa-512x512.png" -resize "${sz}x${sz}" "$RES_DIR/ic_launcher_round.png" || true
+                fi
+              done
+            fi
+          fi
           MANIFEST="android/app/src/main/AndroidManifest.xml"
           if [ -f "$MANIFEST" ] && ! grep -q "android.permission.CAMERA" "$MANIFEST"; then
             sed -i 's|<application|<uses-permission android:name="android.permission.CAMERA" />\n    <application|' "$MANIFEST"

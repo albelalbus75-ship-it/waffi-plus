@@ -12,55 +12,14 @@ export const WaffiLogoMark: React.FC<{ size?: number; className?: string }> = ({
   size = 36,
   className = '',
 }) => (
-  <svg
+  <img
+    src="./pwa-512x512.png"
+    alt="وَفّي بلس - Waffi Plus"
     width={size}
     height={size}
-    viewBox="0 0 40 40"
-    fill="none"
-    xmlns="http://www.w3.org/2000/svg"
-    aria-hidden="true"
-    className={`shrink-0 ${className}`}
-  >
-    {/* Deep Dark Green (#0B3D2E) Emblem with Royal Gold (#C9A227) Border */}
-    <rect
-      x="1.5"
-      y="1.5"
-      width="37"
-      height="37"
-      rx="11"
-      fill="#0B3D2E"
-      stroke="#C9A227"
-      strokeWidth="2.2"
-    />
-    {/* Subtle inner gold frame glow */}
-    <rect
-      x="4"
-      y="4"
-      width="32"
-      height="32"
-      rx="8.5"
-      stroke="#C9A227"
-      strokeOpacity="0.28"
-      strokeWidth="1"
-    />
-    {/* Bold Capital 'W' integrated with a rising Checkmark (علامة صح) in Gold #C9A227 */}
-    <path
-      d="M8.5 13.5L13 27.5L18.5 17.5L23.5 27.5L32 11.5"
-      stroke="#C9A227"
-      strokeWidth="3.4"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-    />
-    {/* Crisp Checkmark Accent Wing at top-right of the W */}
-    <path
-      d="M22.5 21.5L26 25L33.5 11"
-      stroke="#FFFFFF"
-      strokeWidth="2"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-    />
-    <circle cx="32.5" cy="10.5" r="1.8" fill="#C9A227" />
-  </svg>
+    style={{ width: size, height: size }}
+    className={`shrink-0 rounded-xl object-contain select-none ${className}`}
+  />
 );
 
 export const BrandLogo: React.FC<{

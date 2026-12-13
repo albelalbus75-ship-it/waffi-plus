@@ -1,7 +1,7 @@
 {
   "id": "/",
-  "name": "وَفّي - Waffi",
-  "short_name": "وَفّي",
+  "name": "وَفّي بلس - Waffi Plus",
+  "short_name": "وَفّي بلس",
   "description": "تطبيق وفّي لتحصيل الديون وإدارة حسابات العملاء متعدد العملات — وفّي .. دينك واضح",
   "start_url": "/",
   "scope": "/",
@@ -28,12 +28,6 @@
       "sizes": "512x512",
       "type": "image/png",
       "purpose": "maskable"
-    },
-    {
-      "src": "/icon.svg",
-      "sizes": "any",
-      "type": "image/svg+xml",
-      "purpose": "any"
     }
   ]
 }
